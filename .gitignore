@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+CLAUDE.md
+.paul/
+grampssearch-*.zip
+
+# Runtime artefacts (debug log + SQLite cache live outside the repo —
+# listed here in case a contributor copies them in by accident).
+grampssearch-debug.log
+grampssearch_cache.db
