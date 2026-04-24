@@ -26,7 +26,9 @@ from matcher import (
 
 
 def _cand(given="", surname="", birth_date=None, birth_place="",
-          death_date=None, death_place="", source="test", source_id="1"):
+          death_date=None, death_place="", source="test", source_id="1",
+          father_given="", father_surname="",
+          mother_given="", mother_surname=""):
     return ExternalPerson(
         source=source,
         source_id=source_id,
@@ -36,11 +38,16 @@ def _cand(given="", surname="", birth_date=None, birth_place="",
         birth_place=birth_place,
         death_date=death_date,
         death_place=death_place,
+        father_given=father_given,
+        father_surname=father_surname,
+        mother_given=mother_given,
+        mother_surname=mother_surname,
     )
 
 
 def _local(given="", surname="", birth_year=None, birth_place="",
-           death_year=None, death_place=""):
+           death_year=None, death_place="",
+           father=None, mother=None):
     return {
         "given": given,
         "surname": surname,
@@ -52,6 +59,8 @@ def _local(given="", surname="", birth_year=None, birth_place="",
             "date": (death_year,) if death_year is not None else None,
             "place": death_place,
         },
+        "father": father,
+        "mother": mother,
     }
 
 
@@ -213,6 +222,79 @@ class ScoreCandidateTest(unittest.TestCase):
         self.assertAlmostEqual(s1.total, 1.0, places=5)
         s2 = score_candidate(local, cand_with_place)
         self.assertAlmostEqual(s2.total, 1.0, places=5)
+
+
+class FamilyScoreTest(unittest.TestCase):
+
+    def test_family_absent_when_no_local_parents(self):
+        local = _local("Jan", "Vries", 1850)
+        cand = _cand("Jan", "Vries", "1850",
+                     father_given="Piet", father_surname="Vries")
+        s = score_candidate(local, cand)
+        # No local parents → family slot excluded, score stays 1.0
+        self.assertAlmostEqual(s.total, 1.0, places=5)
+        self.assertEqual(s.family, 0.0)
+
+    def test_family_absent_when_no_candidate_parents(self):
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Vries"})
+        cand = _cand("Jan", "Vries", "1850")
+        s = score_candidate(local, cand)
+        # No candidate parents → family slot excluded
+        self.assertAlmostEqual(s.total, 1.0, places=5)
+        self.assertEqual(s.family, 0.0)
+
+    def test_father_match_boosts(self):
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Vries"})
+        matching = _cand("Jan", "Vries", "1850",
+                         father_given="Piet", father_surname="Vries")
+        mismatch = _cand("Jan", "Vries", "1850",
+                         father_given="Klaas", father_surname="Jansen")
+        s_match = score_candidate(local, matching)
+        s_miss = score_candidate(local, mismatch)
+        self.assertGreater(s_match.family, s_miss.family)
+        self.assertGreater(s_match.total, s_miss.total)
+
+    def test_both_parents_match(self):
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Vries"},
+                       mother={"given": "Anna", "surname": "Berg"})
+        cand = _cand("Jan", "Vries", "1850",
+                     father_given="Piet", father_surname="Vries",
+                     mother_given="Anna", mother_surname="Berg")
+        s = score_candidate(local, cand)
+        self.assertAlmostEqual(s.family, 1.0, places=5)
+        self.assertAlmostEqual(s.total, 1.0, places=5)
+
+    def test_one_parent_matches_one_missing(self):
+        # Local has both, candidate only has father → only father scored
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Vries"},
+                       mother={"given": "Anna", "surname": "Berg"})
+        cand = _cand("Jan", "Vries", "1850",
+                     father_given="Piet", father_surname="Vries")
+        s = score_candidate(local, cand)
+        self.assertAlmostEqual(s.family, 1.0, places=5)
+
+    def test_parent_surname_tussen_equivalent(self):
+        # Matcher reuses tussen-aware surname compare
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Berg"})
+        cand = _cand("Jan", "Vries", "1850",
+                     father_given="Piet", father_surname="van der Berg")
+        s = score_candidate(local, cand)
+        self.assertAlmostEqual(s.family, 1.0, places=5)
+
+    def test_family_disambiguates_two_same_name(self):
+        local = _local("Jan", "Vries", 1850,
+                       father={"given": "Piet", "surname": "Vries"})
+        same_father = _cand("Jan", "Vries", "1850", source_id="a",
+                            father_given="Piet", father_surname="Vries")
+        other_father = _cand("Jan", "Vries", "1850", source_id="b",
+                             father_given="Klaas", father_surname="Jansen")
+        result = filter_and_rank(local, [other_father, same_father])
+        self.assertIs(result[0][1], same_father)
 
 
 class FilterAndRankTest(unittest.TestCase):

@@ -61,6 +61,20 @@ class ExternalPerson:
     death_date: Optional[str] = None
     death_place: str = ""
     detail_url: str = ""
+    # Phase 1 family-relation fields. Empty when the connector cannot
+    # extract them; matcher treats absent as "skip", not mismatch.
+    father_given: str = ""
+    father_surname: str = ""
+    mother_given: str = ""
+    mother_surname: str = ""
+    spouse_given: str = ""
+    spouse_surname: str = ""
+    # Each child: {"given": str, "surname": str, "birth": str}.
+    children: List[dict] = field(default_factory=list)
+    # True once the connector has fetched the per-candidate detail
+    # page (parents, spouse, children). Starts False; `fetch_details`
+    # flips it so the UI doesn't re-fetch on every re-selection.
+    details_fetched: bool = False
     raw: dict = field(default_factory=dict)
 
     def as_dict(self):
@@ -79,6 +93,15 @@ class BaseConnector:
         year_to: Optional[int] = None,
     ) -> List[ExternalPerson]:
         raise NotImplementedError
+
+    def fetch_details(self, person: ExternalPerson) -> ExternalPerson:
+        """Populate family fields (parents / spouse / children) on demand.
+
+        Mutates `person` in place when the connector has a per-record
+        detail endpoint. Default: no-op. Idempotent via
+        `person.details_fetched`.
+        """
+        return person
 
     # ------------------------------------------------------------------
 

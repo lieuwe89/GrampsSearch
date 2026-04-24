@@ -63,7 +63,19 @@ class SearchBox(Gtk.Box):
         self.db = db
         self.matcher_fn = matcher_fn
         self.connectors = connectors
+        self.connectors_by_source = {
+            getattr(c, "source_name", ""): c for c in connectors
+        }
         self.people = list(person_iter)
+        # Pre-compute on main thread — GRAMPS' SQLite connection rejects
+        # cross-thread access, so the scan worker must not hit the DB.
+        self.summaries = []
+        for p in self.people:
+            try:
+                self.summaries.append(self.db.person_summary(p))
+            except Exception as e:
+                print(f"[GrampsSearch] pre-scan person_summary failed: {e}")
+                self.summaries.append(None)
 
         self._cancel = threading.Event()
         self._scan_thread = None
@@ -134,7 +146,7 @@ class SearchBox(Gtk.Box):
         self.tree = tree
 
         # Detail / per-field merge grid
-        self.detail_grid = Gtk.Grid(column_spacing=12, row_spacing=4)
+        self.detail_grid = Gtk.Grid(column_spacing=16, row_spacing=4)
         self.detail_grid.set_margin_start(8)
         self.detail_grid.set_margin_end(8)
         self.detail_grid.set_margin_top(4)
@@ -209,10 +221,8 @@ class SearchBox(Gtk.Box):
             if self._cancel.is_set():
                 GLib.idle_add(self._on_scan_done, idx - 1, total, True)
                 return
-            try:
-                local = self.db.person_summary(person)
-            except Exception as e:
-                print(f"[GrampsSearch] person_summary failed: {e}")
+            local = self.summaries[idx - 1]
+            if local is None:
                 GLib.idle_add(self._update_progress, idx, total, None)
                 continue
 
@@ -379,7 +389,27 @@ class SearchBox(Gtk.Box):
         self._current_person = person
         self._current_local = local
         self.merge_btn.set_sensitive(True)
+        self._fetch_candidate_details(cand)
         self._rebuild_detail(local, cand)
+
+    def _fetch_candidate_details(self, cand):
+        """Ask the connector for parents/spouse/children on selection.
+
+        No-op once `details_fetched` is set, so re-selecting the same
+        row is free. Failures are swallowed — detail panel just shows
+        whatever the search already populated.
+        """
+        if getattr(cand, "details_fetched", False):
+            return
+        connector = self.connectors_by_source.get(cand.source)
+        if connector is None:
+            cand.details_fetched = True
+            return
+        try:
+            connector.fetch_details(cand)
+        except Exception as e:
+            _log(f"  fetch_details({cand.source}) failed: {e}")
+            cand.details_fetched = True
 
     def _rebuild_detail(self, local, cand):
         for child in self.detail_grid.get_children():
@@ -433,6 +463,41 @@ class SearchBox(Gtk.Box):
             cl.set_selectable(True)
             self.detail_grid.attach(cl, 3, r, 1, 1)
 
+        # Read-only family rows — identity confirmation, not mergeable.
+        # Show whenever either side has data so the user can compare
+        # "same person?" against their local tree.
+        next_row = len(rows) + 2
+        local_spouses = local.get("spouses") or []
+        local_children = local.get("children") or []
+        cand_children = list(getattr(cand, "children", None) or [])
+        family_rows = [
+            (_("Father"),
+             self._parent_label(local.get("father")),
+             self._cand_parent_label(cand, "father")),
+            (_("Mother"),
+             self._parent_label(local.get("mother")),
+             self._cand_parent_label(cand, "mother")),
+            (_("Spouse"),
+             "; ".join(self._parent_label(s) for s in local_spouses if s),
+             self._cand_parent_label(cand, "spouse")),
+            (_("Children"),
+             "; ".join(self._format_child(c) for c in local_children),
+             "; ".join(self._format_child(c) for c in cand_children)),
+        ]
+        for label, lv, cv in family_rows:
+            if not (lv or cv):
+                continue
+            self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 1, next_row, 1, 1)
+            ll = Gtk.Label(label=lv or "—", xalign=0)
+            ll.set_selectable(True)
+            ll.set_line_wrap(True)
+            self.detail_grid.attach(ll, 2, next_row, 1, 1)
+            cl = Gtk.Label(label=cv or "—", xalign=0)
+            cl.set_selectable(True)
+            cl.set_line_wrap(True)
+            self.detail_grid.attach(cl, 3, next_row, 1, 1)
+            next_row += 1
+
         if cand.detail_url:
             src = Gtk.Label(xalign=0)
             esc = GLib.markup_escape_text(cand.detail_url)
@@ -443,9 +508,31 @@ class SearchBox(Gtk.Box):
             src.set_line_wrap(True)
             src.set_track_visited_links(True)
             src.set_tooltip_text(_("Open in browser"))
-            self.detail_grid.attach(src, 0, len(rows) + 2, 4, 1)
+            self.detail_grid.attach(src, 0, next_row, 4, 1)
 
         self.detail_grid.show_all()
+
+    @staticmethod
+    def _parent_label(parent):
+        if not parent:
+            return ""
+        g = (parent.get("given") or "").strip()
+        s = (parent.get("surname") or "").strip()
+        return f"{g} {s}".strip()
+
+    @staticmethod
+    def _cand_parent_label(cand, role):
+        g = (getattr(cand, f"{role}_given", "") or "").strip()
+        s = (getattr(cand, f"{role}_surname", "") or "").strip()
+        return f"{g} {s}".strip()
+
+    @staticmethod
+    def _format_child(c):
+        g = (c.get("given") or "").strip()
+        s = (c.get("surname") or "").strip()
+        label = f"{g} {s}".strip() or "—"
+        birth = (c.get("birth") or "").strip()
+        return f"{label} ({birth})" if birth else label
 
     def _on_merge(self, *_args):
         if not self._current_candidate or not self._current_person:
@@ -479,5 +566,20 @@ class SearchBox(Gtk.Box):
                 source_title=f"GrampsSearch: {c.source}",
             )
             self.status.set_text(_("Merged ticked fields from %s.") % c.source)
+            self._show_merge_confirmation()
         except Exception as e:
             self.status.set_text(_("Merge failed: %s") % e)
+
+    def _show_merge_confirmation(self):
+        """Disable merge button and show confirmation label for 2 seconds."""
+        self.merge_btn.set_sensitive(False)
+        original_label = self.merge_btn.get_label()
+        self.merge_btn.set_label(_("✓ Merged"))
+        GLib.timeout_add(2000, self._reset_merge_btn, original_label)
+
+    def _reset_merge_btn(self, original_label):
+        """Reset merge button to original state."""
+        self.merge_btn.set_label(original_label)
+        if self._current_candidate and self._current_person:
+            self.merge_btn.set_sensitive(True)
+        return False

@@ -50,6 +50,8 @@ class GrampsDb:
         name = person.get_primary_name()
         given = (name.get_first_name() or "").strip()
         surname = (name.get_surname() or "").strip()
+        father, mother = self._parents_of(person)
+        spouses, children = self._spouse_and_children(person)
         return {
             "gramps_id": person.get_gramps_id() or "",
             "handle": person.handle,
@@ -58,6 +60,89 @@ class GrampsDb:
             "gender": person.get_gender(),
             "birth": self._event_summary(person.get_birth_ref()),
             "death": self._event_summary(person.get_death_ref()),
+            "father": father,
+            "mother": mother,
+            "spouses": spouses,
+            "children": children,
+        }
+
+    def _spouse_and_children(self, person):
+        """Return (spouses, children) drawn from the person's own families.
+
+        spouses: list of {given, surname} — the other parent in each family.
+        children: list of {given, surname, birth_year}, deduped by handle.
+        """
+        spouses, children = [], []
+        seen_spouse, seen_child = set(), set()
+        for fam_handle in person.get_family_handle_list() or []:
+            fam = self.db.get_family_from_handle(fam_handle)
+            if not fam:
+                continue
+            father_h = fam.get_father_handle()
+            mother_h = fam.get_mother_handle()
+            other = None
+            if father_h and father_h != person.handle:
+                other = father_h
+            elif mother_h and mother_h != person.handle:
+                other = mother_h
+            if other and other not in seen_spouse:
+                seen_spouse.add(other)
+                s = self._person_name_summary(other)
+                if s:
+                    spouses.append(s)
+            for ref in fam.get_child_ref_list() or []:
+                h = ref.ref
+                if not h or h in seen_child:
+                    continue
+                seen_child.add(h)
+                child_person = self.db.get_person_from_handle(h)
+                if not child_person:
+                    continue
+                cname = child_person.get_primary_name()
+                birth_year = ""
+                birth_ref = child_person.get_birth_ref()
+                if birth_ref:
+                    ev = self.db.get_event_from_handle(birth_ref.ref)
+                    if ev:
+                        d = ev.get_date_object()
+                        if d and not d.is_empty():
+                            ymd = d.get_ymd()
+                            if ymd and ymd[0]:
+                                birth_year = str(ymd[0])
+                children.append({
+                    "given": (cname.get_first_name() or "").strip() if cname else "",
+                    "surname": (cname.get_surname() or "").strip() if cname else "",
+                    "birth": birth_year,
+                })
+        return spouses, children
+
+    def _parents_of(self, person):
+        """Return (father, mother) dicts with given/surname, or (None, None).
+
+        Uses the main (preferred) parents family. Either parent may be
+        None if the family has only one recorded parent.
+        """
+        fam_handle = person.get_main_parents_family_handle()
+        if not fam_handle:
+            return None, None
+        family = self.db.get_family_from_handle(fam_handle)
+        if not family:
+            return None, None
+        return (
+            self._person_name_summary(family.get_father_handle()),
+            self._person_name_summary(family.get_mother_handle()),
+        )
+
+    def _person_name_summary(self, handle):
+        if not handle:
+            return None
+        p = self.db.get_person_from_handle(handle)
+        if not p:
+            return None
+        name = p.get_primary_name()
+        return {
+            "given": (name.get_first_name() or "").strip() if name else "",
+            "surname": (name.get_surname() or "").strip() if name else "",
         }
 
     def _event_summary(self, ref):

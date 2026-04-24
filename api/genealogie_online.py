@@ -34,6 +34,7 @@ Record shape (JSON row):
 """
 
 import json
+import re
 import urllib.error
 import urllib.request
 from typing import List, Optional
@@ -55,11 +56,19 @@ SEARCH_URL = "https://www.genealogieonline.nl/zoeken/index.php"
 _USER_AGENT = "GrampsSearch/1.0 (+https://gramps-project.org)"
 
 
+ITEMPROP_BLOCK_RE = re.compile(
+    r'<div\s+itemprop="(parent|spouse|children)"[^>]*>(.*?)</div>',
+    re.DOTALL,
+)
+META_RE = re.compile(r'<meta\s+itemprop="([^"]+)"\s+content="([^"]*)"')
+
+
 class GenealogieOnlineClient(BaseConnector):
     source_name = "genealogieonline"
 
     def __init__(self, max_pages: int = DEFAULT_MAX_PAGES):
         self.max_pages = max(1, max_pages)
+        self._detail_cache = {}
 
     def search(
         self,
@@ -122,6 +131,85 @@ class GenealogieOnlineClient(BaseConnector):
         lo = year_from if year_from is not None else min(years)
         hi = year_to if year_to is not None else max(years)
         return any(lo <= y <= hi for y in years)
+
+    # ------------------------------------------------------------------
+    # Detail fetch
+    # ------------------------------------------------------------------
+
+    def fetch_details(self, person: ExternalPerson) -> ExternalPerson:
+        """Scrape schema.org microdata from the publication page.
+
+        Detail pages expose `itemprop="parent|spouse|children"` blocks
+        with nested `<meta itemprop="...">` tags. One block per parent,
+        one per spouse, N per child. We cache per `detail_url` so
+        re-selection doesn't re-download.
+        """
+        if person.details_fetched:
+            return person
+        url = person.detail_url
+        if not url:
+            person.details_fetched = True
+            return person
+
+        html = self._detail_cache.get(url)
+        if html is None:
+            try:
+                html = self._fetch_html(url)
+            except ConnectorError:
+                person.details_fetched = True
+                return person
+            self._detail_cache[url] = html
+
+        self._apply_microdata(person, html)
+        person.details_fetched = True
+        return person
+
+    def _fetch_html(self, url: str) -> str:
+        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=_SSL_CTX) as r:
+                return r.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            raise ConnectorError(f"{self.source_name} HTTP {e.code}: {e.reason}") from e
+        except urllib.error.URLError as e:
+            raise ConnectorError(f"{self.source_name} network error: {e.reason}") from e
+
+    @staticmethod
+    def _apply_microdata(person: ExternalPerson, html: str):
+        fathers, mothers, spouses, children = [], [], [], []
+        for m in ITEMPROP_BLOCK_RE.finditer(html):
+            relation = m.group(1)
+            block = m.group(2)
+            props = dict(META_RE.findall(block))
+            given = (props.get("givenName") or "").strip()
+            family = (props.get("familyName") or "").strip()
+            gender = (props.get("gender") or "").strip().lower()
+            if not (given or family):
+                continue
+            if relation == "parent":
+                if gender == "male":
+                    fathers.append((given, family))
+                elif gender == "female":
+                    mothers.append((given, family))
+                elif not fathers:
+                    fathers.append((given, family))
+                else:
+                    mothers.append((given, family))
+            elif relation == "spouse":
+                spouses.append((given, family))
+            elif relation == "children":
+                children.append({"given": given, "surname": family, "birth": ""})
+
+        if fathers and not person.father_given and not person.father_surname:
+            person.father_given, person.father_surname = fathers[0]
+        if mothers and not person.mother_given and not person.mother_surname:
+            person.mother_given, person.mother_surname = mothers[0]
+        if spouses and not person.spouse_given and not person.spouse_surname:
+            person.spouse_given, person.spouse_surname = spouses[0]
+        if children and not person.children:
+            person.children = children
+
+    # ------------------------------------------------------------------
 
     def _normalize(self, rec: dict) -> ExternalPerson:
         voornaam = (rec.get("voornaam") or "").strip()

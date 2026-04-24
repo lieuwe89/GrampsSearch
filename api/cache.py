@@ -98,6 +98,9 @@ class CachedConnector:
         self._ttl = ttl_seconds
         self.source_name = inner.source_name
 
+    def fetch_details(self, person: ExternalPerson) -> ExternalPerson:
+        return self._inner.fetch_details(person)
+
     # ------------------------------------------------------------------
 
     def search(

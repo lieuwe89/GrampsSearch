@@ -64,6 +64,32 @@ class MatchScore:
     birth: float
     death: float
     place: float
+    family: float = 0.0
+
+
+def _parent_score(local_parent, cand_given: str, cand_surname: str):
+    """Score one parent slot. Returns (score, present).
+
+    Present only when BOTH local parent exists AND candidate has at
+    least one of given/surname populated. Score is the mean of the
+    given-name and surname sub-scores (skipping sides where both
+    local and candidate are empty for that half).
+    """
+    if not local_parent:
+        return 0.0, False
+    if not (cand_given or cand_surname):
+        return 0.0, False
+    l_given = (local_parent.get("given") or "").strip()
+    l_surname = (local_parent.get("surname") or "").strip()
+
+    sub = []
+    if l_given or cand_given:
+        sub.append(_sim(l_given, cand_given))
+    if l_surname or cand_surname:
+        sub.append(_sim_surname(l_surname, cand_surname))
+    if not sub:
+        return 0.0, False
+    return sum(sub) / len(sub), True
 
 
 def score_candidate(local: dict, candidate) -> MatchScore:
@@ -71,7 +97,7 @@ def score_candidate(local: dict, candidate) -> MatchScore:
     local: dict from GrampsDb.person_summary
     candidate: api.base.ExternalPerson
 
-    Weights: name 0.5, birth 0.2, death 0.2, place 0.1.
+    Weights: name 0.4, birth 0.15, death 0.15, place 0.1, family 0.2.
     Slots whose local field is absent are excluded and the remaining
     weights are renormalized so totals stay comparable across people
     with partial data (we filter to people *missing* events, so this
@@ -94,15 +120,41 @@ def score_candidate(local: dict, candidate) -> MatchScore:
         _sim(local_death_place, candidate.death_place),
     )
 
-    weighted = {"name": (0.5, name_score, True)}
-    weighted["birth"] = (0.2, birth_score, local_birth_year is not None)
-    weighted["death"] = (0.2, death_score, local_death_year is not None)
+    father_s, father_present = _parent_score(
+        local.get("father"),
+        getattr(candidate, "father_given", "") or "",
+        getattr(candidate, "father_surname", "") or "",
+    )
+    mother_s, mother_present = _parent_score(
+        local.get("mother"),
+        getattr(candidate, "mother_given", "") or "",
+        getattr(candidate, "mother_surname", "") or "",
+    )
+    parent_subs = []
+    if father_present:
+        parent_subs.append(father_s)
+    if mother_present:
+        parent_subs.append(mother_s)
+    family_present = bool(parent_subs)
+    family_score = sum(parent_subs) / len(parent_subs) if parent_subs else 0.0
+
+    weighted = {"name": (0.4, name_score, True)}
+    weighted["birth"] = (0.15, birth_score, local_birth_year is not None)
+    weighted["death"] = (0.15, death_score, local_death_year is not None)
     weighted["place"] = (0.1, place_score, bool(local_birth_place or local_death_place))
+    weighted["family"] = (0.2, family_score, family_present)
 
     total_weight = sum(w for w, _s, present in weighted.values() if present) or 1.0
     total = sum(w * s for w, s, present in weighted.values() if present) / total_weight
 
-    return MatchScore(total=total, name=name_score, birth=birth_score, death=death_score, place=place_score)
+    return MatchScore(
+        total=total,
+        name=name_score,
+        birth=birth_score,
+        death=death_score,
+        place=place_score,
+        family=family_score,
+    )
 
 
 def filter_and_rank(local: dict, candidates, min_score: float = 0.55):
