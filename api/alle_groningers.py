@@ -25,9 +25,21 @@ except ImportError:
 # `bs_h_vaderbruid` → "vaderbruid"). Marriage-deed parents use glued
 # role-specific tokens (`vaderbruid`, `moederbruidegom`) rather than
 # the plain `vader`/`moeder` used in birth/death deeds.
-SUBJECT_ROLES = frozenset({"kind", "overledene", "begravene", "bruid", "bruidegom"})
+#
+# Parent roles are also subjects: when the name-search hit is a father
+# or mother, siblings-in-deed include the child (their kid) and the
+# other parent (their spouse). Grandparents aren't in the deed, so
+# parent-subject rows get no father/mother.
+SUBJECT_ROLES = frozenset({
+    "kind", "overledene", "begravene", "bruid", "bruidegom",
+    "vader", "moeder",
+    "vaderbruid", "moederbruid",
+    "vaderbruidegom", "moederbruidegom",
+})
 
 # Per-subject lookup of which sibling roles are this subject's parents.
+# Parent-subject rows (vader/moeder/...) are intentionally absent — their
+# parents would be grandparents, not present in the deed.
 PARENT_ROLES_FOR_SUBJECT = {
     "kind":       ("vader", "moeder"),
     "overledene": ("vader", "moeder"),
@@ -36,11 +48,32 @@ PARENT_ROLES_FOR_SUBJECT = {
     "bruidegom":  ("vaderbruidegom", "moederbruidegom"),
 }
 
-# Spouse role on a marriage deed. For the bride the groom is spouse
-# and vice versa. Non-marriage subjects have no in-deed spouse.
+# Spouse role in the same deed. For bride/groom the partner is spouse.
+# For parent-subjects the opposite-gender parent role is the spouse:
+# birth/death deed → vader ↔ moeder; marriage deed → each parent-pair
+# is a couple (vaderbruid ↔ moederbruid, vaderbruidegom ↔ moederbruidegom).
 SPOUSE_ROLE_FOR_SUBJECT = {
-    "bruid":     "bruidegom",
-    "bruidegom": "bruid",
+    "bruid":           "bruidegom",
+    "bruidegom":       "bruid",
+    "vader":           "moeder",
+    "moeder":          "vader",
+    "vaderbruid":      "moederbruid",
+    "moederbruid":     "vaderbruid",
+    "vaderbruidegom":  "moederbruidegom",
+    "moederbruidegom": "vaderbruidegom",
+}
+
+# For parent-subject rows, which child roles in the same deed are
+# this subject's children. Birth/death deed: the `kind` is their child.
+# Marriage deed: only the matching bride or groom is their child —
+# the other side's bride/groom is a child-in-law, not a child.
+CHILD_ROLES_FOR_SUBJECT = {
+    "vader":           ("kind",),
+    "moeder":          ("kind",),
+    "vaderbruid":      ("bruid",),
+    "moederbruid":     ("bruid",),
+    "vaderbruidegom":  ("bruidegom",),
+    "moederbruidegom": ("bruidegom",),
 }
 
 # Subjects whose deed *is* their birth event (civil birth, baptism).
@@ -180,6 +213,7 @@ class AlleGroningersClient(BaseConnector):
             rec, by_deed
         )
         spouse_g, spouse_s = self._spouse_from_siblings(rec, by_deed)
+        children = self._children_from_siblings(rec, by_deed)
 
         uuid = rec.get("entity_uuid", "")
         return ExternalPerson(
@@ -198,11 +232,12 @@ class AlleGroningersClient(BaseConnector):
             mother_surname=mother_s,
             spouse_given=spouse_g,
             spouse_surname=spouse_s,
-            # AlleGroningers deeds don't group a subject with their
-            # own children (grandparents show up only in that
-            # grandchild's deed), so we leave children unset here.
-            # Fetched via sibling deeds would need a reverse query
-            # which the API doesn't support cheaply.
+            # Non-parent subjects (kind/overledene/bruid/bruidegom) don't
+            # have their own children in this deed — grandparents show up
+            # only in the grandchild's deed and a reverse query isn't
+            # cheap. Parent-subjects (vader/moeder/...) do: the matching
+            # kind / bruid / bruidegom row in the deed is their child.
+            children=children,
             details_fetched=True,
             raw=rec,
         )
@@ -251,8 +286,10 @@ class AlleGroningersClient(BaseConnector):
 
     @classmethod
     def _spouse_from_siblings(cls, rec: dict, by_deed: dict):
-        """For bride/groom subject rows, the opposite role in the same
-        deed is the spouse. Non-marriage subjects return empty.
+        """Opposite-role partner in the same deed. Bride/groom → partner;
+        vader ↔ moeder on a birth/death deed; parent-of-bride ↔ parent-of-bride
+        (and parent-of-groom pair likewise) on a marriage deed.
+        Non-matching subjects return empty.
         """
         role = cls._role_of(rec)
         spouse_role = SPOUSE_ROLE_FOR_SUBJECT.get(role)
@@ -274,6 +311,41 @@ class AlleGroningersClient(BaseConnector):
                 _, s = strip_tussenvoegsel(s)
             return g, s
         return "", ""
+
+    @classmethod
+    def _children_from_siblings(cls, rec: dict, by_deed: dict):
+        """For parent-subject rows, child rows in the same deed that are
+        this subject's own children. Birth/death deed: `kind`. Marriage
+        deed: bride or groom (whichever matches the parent role's side).
+        Non-parent subjects return an empty list.
+        """
+        role = cls._role_of(rec)
+        child_roles = CHILD_ROLES_FOR_SUBJECT.get(role)
+        if not child_roles:
+            return []
+        deed_id = rec.get("deed_id")
+        if not deed_id:
+            return []
+        siblings = by_deed.get(deed_id, []) if by_deed else []
+        event_date = (rec.get("metadata", {}) or {}).get("datum") or ""
+        children = []
+        for sib in siblings:
+            if sib is rec:
+                continue
+            if cls._role_of(sib) not in child_roles:
+                continue
+            sm = sib.get("metadata", {}) or {}
+            g = (sm.get("voornaam") or "").strip()
+            s = (sm.get("geslachtsnaam") or sm.get("achternaam") or "").strip()
+            if s:
+                _, s = strip_tussenvoegsel(s)
+            if not g and not s:
+                continue
+            # Only kind rows inherit the deed date as their birth; the
+            # bride/groom's deed date is their marriage, not their birth.
+            birth = event_date if cls._role_of(sib) == "kind" else ""
+            children.append({"given": g, "surname": s, "birth": birth})
+        return children
 
     @staticmethod
     def _derive_birth_year(leeftijd, event_date):

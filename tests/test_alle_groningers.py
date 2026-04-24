@@ -196,5 +196,94 @@ class SpouseFromSiblingsTest(unittest.TestCase):
         self.assertEqual(p.spouse_surname, "")
 
 
+class ParentSubjectFamilyTest(unittest.TestCase):
+    """When the name-search hit is itself a parent role (vader/moeder/
+    vaderbruid/...), the deed exposes the *other* parent as spouse and
+    the matching child row as their child.
+    """
+
+    def setUp(self):
+        self.c = AlleGroningersClient()
+
+    def test_vader_gets_moeder_as_spouse_and_kind_as_child(self):
+        father = _rec("bs_g_vader", "Jakob", "Hansen",
+                      datum="1862-04-15", deed_id="D1")
+        mother = _rec("bs_g_moeder", "Geertruida", "Werkman", deed_id="D1")
+        child = _rec("bs_g_kind", "Klaas", "Hansen",
+                     datum="1862-04-15", plaats="Leermens", deed_id="D1")
+        by_deed = {"D1": [father, mother, child]}
+        p = self.c._normalize(father, by_deed)
+        self.assertEqual(p.spouse_given, "Geertruida")
+        self.assertEqual(p.spouse_surname, "Werkman")
+        self.assertEqual(len(p.children), 1)
+        self.assertEqual(p.children[0]["given"], "Klaas")
+        self.assertEqual(p.children[0]["surname"], "Hansen")
+        # Birth deed date is the kind's birth, so inherit it.
+        self.assertEqual(p.children[0]["birth"], "1862-04-15")
+        # Grandparents aren't in the deed.
+        self.assertEqual(p.father_given, "")
+        self.assertEqual(p.mother_given, "")
+
+    def test_moeder_gets_vader_as_spouse(self):
+        father = _rec("bs_g_vader", "Jakob", "Hansen", deed_id="D1")
+        mother = _rec("bs_g_moeder", "Geertruida", "Werkman", deed_id="D1")
+        child = _rec("bs_g_kind", "Klaas", "Hansen", deed_id="D1")
+        by_deed = {"D1": [father, mother, child]}
+        p = self.c._normalize(mother, by_deed)
+        self.assertEqual(p.spouse_given, "Jakob")
+        self.assertEqual(p.spouse_surname, "Hansen")
+        self.assertEqual(len(p.children), 1)
+        self.assertEqual(p.children[0]["given"], "Klaas")
+
+    def test_vaderbruid_gets_moederbruid_and_bruid(self):
+        # Marriage deed with both parent pairs + bride + groom.
+        bride = _rec("bs_h_bruid", "Anna", "Knuit", deed_id="M1")
+        groom = _rec("bs_h_bruidegom", "Jan", "Vries", deed_id="M1")
+        vb = _rec("bs_h_vaderbruid", "Jacobus", "Knuit", deed_id="M1")
+        mb = _rec("bs_h_moederbruid", "Anna", "Brinker", deed_id="M1")
+        vg = _rec("bs_h_vaderbruidegom", "Menne", "Vries", deed_id="M1")
+        mg = _rec("bs_h_moederbruidegom", "Trijntje", "Bos", deed_id="M1")
+        by_deed = {"M1": [bride, groom, vb, mb, vg, mg]}
+
+        p = self.c._normalize(vb, by_deed)
+        self.assertEqual(p.spouse_given, "Anna")
+        self.assertEqual(p.spouse_surname, "Brinker")
+        # Only the bride is his child — groom is son-in-law, groom's
+        # parents are co-in-laws, not children.
+        self.assertEqual(len(p.children), 1)
+        self.assertEqual(p.children[0]["given"], "Anna")
+        self.assertEqual(p.children[0]["surname"], "Knuit")
+        # Marriage-deed date is NOT the bride's birth date.
+        self.assertEqual(p.children[0]["birth"], "")
+
+    def test_vaderbruidegom_gets_moederbruidegom_and_bruidegom(self):
+        bride = _rec("bs_h_bruid", "Anna", "Knuit", deed_id="M1")
+        groom = _rec("bs_h_bruidegom", "Jan", "Vries", deed_id="M1")
+        vg = _rec("bs_h_vaderbruidegom", "Menne", "Vries", deed_id="M1")
+        mg = _rec("bs_h_moederbruidegom", "Trijntje", "Bos", deed_id="M1")
+        by_deed = {"M1": [bride, groom, vg, mg]}
+        p = self.c._normalize(vg, by_deed)
+        self.assertEqual(p.spouse_given, "Trijntje")
+        self.assertEqual(p.spouse_surname, "Bos")
+        self.assertEqual(len(p.children), 1)
+        self.assertEqual(p.children[0]["given"], "Jan")
+        self.assertEqual(p.children[0]["surname"], "Vries")
+
+    def test_kind_subject_still_has_no_children(self):
+        # Non-parent subjects don't have children in their own deed.
+        child = _rec("bs_g_kind", "Klaas", "Hansen", deed_id="D1")
+        father = _rec("bs_g_vader", "Jakob", "Hansen", deed_id="D1")
+        p = self.c._normalize(child, {"D1": [child, father]})
+        self.assertEqual(p.children, [])
+
+    def test_vader_without_kind_yields_no_children(self):
+        father = _rec("bs_g_vader", "Jakob", "Hansen", deed_id="D1")
+        mother = _rec("bs_g_moeder", "Geertruida", "Werkman", deed_id="D1")
+        p = self.c._normalize(father, {"D1": [father, mother]})
+        self.assertEqual(p.children, [])
+        # Spouse still present.
+        self.assertEqual(p.spouse_given, "Geertruida")
+
+
 if __name__ == "__main__":
     unittest.main()
