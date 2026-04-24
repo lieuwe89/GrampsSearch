@@ -31,6 +31,13 @@ DEFAULT_DB_PATH = os.path.expanduser(
 DEFAULT_TTL_SECONDS = 30 * 24 * 60 * 60  # 30 days
 DEBUG_LOG = os.path.expanduser("~/Documents/grampssearch-debug.log")
 
+# Bump when a connector's normalization changes in a way that would
+# make old cached payloads wrong. Old keys miss and get rewritten on
+# the next search; stale rows TTL out after DEFAULT_TTL_SECONDS.
+# v2: OpenArchieven relationtype gate — pre-v2 rows may have
+# attributed another person's event date to the subject.
+CACHE_SCHEMA_VERSION = 2
+
 
 def _log(msg: str):
     """Append to the same debug log ui.py writes to."""
@@ -77,7 +84,7 @@ def _make_key(
 ) -> str:
     yf = year_from if year_from is not None else ""
     yt = year_to if year_to is not None else ""
-    return f"{source}|{_norm(given)}|{_norm(surname)}|{yf}|{yt}"
+    return f"v{CACHE_SCHEMA_VERSION}|{source}|{_norm(given)}|{_norm(surname)}|{yf}|{yt}"
 
 
 class CachedConnector:

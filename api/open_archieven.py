@@ -21,6 +21,12 @@ DEATH_EVENTS = ("overlijden", "begraven", "death", "burial")
 
 PARTNER_ROLES = {"partner", "echtgenoot", "echtgenote", "weduwe", "weduwnaar"}
 
+# Roles where the subject is the protagonist of the event — i.e. the
+# event date belongs to them. Empty string tolerates archives that
+# don't expose relationtype at all (fall back to eventtype alone).
+BIRTH_SUBJECT_ROLES = frozenset({"kind", "dopeling", "geboren", ""})
+DEATH_SUBJECT_ROLES = frozenset({"overledene", "begravene", ""})
+
 
 class OpenArchievenClient(BaseConnector):
     source_name = "openarchieven"
@@ -224,10 +230,16 @@ class OpenArchievenClient(BaseConnector):
         places = rec.get("eventplace") or []
         place = places[0] if places else ""
         eventtype = (rec.get("eventtype") or "").lower()
+        relationtype = (rec.get("relationtype") or "").strip().lower()
 
-        birth_date = date if any(w in eventtype for w in BIRTH_EVENTS) else None
+        is_birth = any(w in eventtype for w in BIRTH_EVENTS)
+        is_death = any(w in eventtype for w in DEATH_EVENTS)
+        subject_owns_birth = relationtype in BIRTH_SUBJECT_ROLES
+        subject_owns_death = relationtype in DEATH_SUBJECT_ROLES
+
+        birth_date = date if (is_birth and subject_owns_birth) else None
         birth_place = place if birth_date else ""
-        death_date = date if any(w in eventtype for w in DEATH_EVENTS) else None
+        death_date = date if (is_death and subject_owns_death) else None
         death_place = place if death_date else ""
 
         father_g, father_s = self._extract_parent(rec, "father")

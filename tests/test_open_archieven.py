@@ -399,5 +399,63 @@ class FetchDetailsPhase2EventsTest(unittest.TestCase):
         self.assertEqual(cand.father_death, "")
 
 
+class NormalizeRelationTypeTest(unittest.TestCase):
+    """Search-doc role gate: eventdate only belongs to the subject's
+    own life event when they play the protagonist role for that event.
+    """
+
+    def _search_rec(self, **overrides):
+        rec = {
+            "pid": "Person:X",
+            "identifier": "id1",
+            "personname": "Jan Jansen",
+            "eventdate": {"year": 1900, "month": 5, "day": 1},
+            "eventplace": ["Groningen"],
+        }
+        rec.update(overrides)
+        return rec
+
+    def test_vader_in_geboorte_does_not_inherit_child_birth(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Geboorte", relationtype="Vader")
+        cand = client._normalize(rec)
+        self.assertIsNone(cand.birth_date)
+        self.assertEqual(cand.birth_place, "")
+
+    def test_vader_in_overlijden_does_not_inherit_child_death(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Overlijden", relationtype="Vader")
+        cand = client._normalize(rec)
+        self.assertIsNone(cand.death_date)
+        self.assertEqual(cand.death_place, "")
+
+    def test_kind_in_geboorte_gets_birth(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Geboorte", relationtype="Kind")
+        cand = client._normalize(rec)
+        self.assertEqual(cand.birth_date, "1900-05-01")
+        self.assertEqual(cand.birth_place, "Groningen")
+
+    def test_overledene_in_overlijden_gets_death(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Overlijden", relationtype="Overledene")
+        cand = client._normalize(rec)
+        self.assertEqual(cand.death_date, "1900-05-01")
+        self.assertEqual(cand.death_place, "Groningen")
+
+    def test_missing_relationtype_falls_back_to_eventtype(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Geboorte")
+        cand = client._normalize(rec)
+        self.assertEqual(cand.birth_date, "1900-05-01")
+
+    def test_bruidegom_in_huwelijk_leaves_birth_death_empty(self):
+        client = OpenArchievenClient()
+        rec = self._search_rec(eventtype="Huwelijk", relationtype="Bruidegom")
+        cand = client._normalize(rec)
+        self.assertIsNone(cand.birth_date)
+        self.assertIsNone(cand.death_date)
+
+
 if __name__ == "__main__":
     unittest.main()
