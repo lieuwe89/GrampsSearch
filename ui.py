@@ -85,6 +85,7 @@ class SearchBox(Gtk.Box):
         self._current_person = None
         self._current_local = None
         self._field_checks = {}
+        self._family_checks = {"father": None, "mother": None, "spouse": None, "children": []}
 
         self._build_ui()
         self._start_scan()
@@ -415,6 +416,7 @@ class SearchBox(Gtk.Box):
         for child in self.detail_grid.get_children():
             self.detail_grid.remove(child)
         self._field_checks = {}
+        self._family_checks = {"father": None, "mother": None, "spouse": None, "children": []}
 
         if cand is None:
             msg = Gtk.Label(
@@ -463,40 +465,87 @@ class SearchBox(Gtk.Box):
             cl.set_selectable(True)
             self.detail_grid.attach(cl, 3, r, 1, 1)
 
-        # Read-only family rows — identity confirmation, not mergeable.
-        # Show whenever either side has data so the user can compare
-        # "same person?" against their local tree.
+        # Family section — tick boxes import the candidate's relatives
+        # as new Person records linked via Family. Rows also render when
+        # only the local side has data (read-only identity confirmation).
         next_row = len(rows) + 2
-        local_spouses = local.get("spouses") or []
-        local_children = local.get("children") or []
-        cand_children = list(getattr(cand, "children", None) or [])
-        family_rows = [
-            (_("Father"),
-             self._parent_label(local.get("father")),
-             self._cand_parent_label(cand, "father")),
-            (_("Mother"),
-             self._parent_label(local.get("mother")),
-             self._cand_parent_label(cand, "mother")),
-            (_("Spouse"),
-             "; ".join(self._parent_label(s) for s in local_spouses if s),
-             self._cand_parent_label(cand, "spouse")),
-            (_("Children"),
-             "; ".join(self._format_child(c) for c in local_children),
-             "; ".join(self._format_child(c) for c in cand_children)),
-        ]
-        for label, lv, cv in family_rows:
-            if not (lv or cv):
+        section = Gtk.Label(xalign=0)
+        section.set_markup(
+            f"<i>{_('Family — tick to import as new people')}</i>"
+        )
+        self.detail_grid.attach(section, 0, next_row, 4, 1)
+        next_row += 1
+
+        # Father / Mother
+        for role, role_label in (("father", _("Father")), ("mother", _("Mother"))):
+            cand_data = self._cand_relative_data(cand, role)
+            local_side = local.get(role)
+            local_label = self._parent_label(local_side)
+            if not (cand_data or local_label):
                 continue
-            self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 1, next_row, 1, 1)
-            ll = Gtk.Label(label=lv or "—", xalign=0)
-            ll.set_selectable(True)
-            ll.set_line_wrap(True)
-            self.detail_grid.attach(ll, 2, next_row, 1, 1)
-            cl = Gtk.Label(label=cv or "—", xalign=0)
-            cl.set_selectable(True)
-            cl.set_line_wrap(True)
-            self.detail_grid.attach(cl, 3, next_row, 1, 1)
+            importable = bool(cand_data) and not local_side
+            chk = self._attach_family_row(
+                next_row, role_label,
+                local_value=local_label,
+                cand_value=self._cand_parent_label(cand, role),
+                importable=importable,
+            )
+            if chk and importable:
+                self._family_checks[role] = (chk, cand_data)
             next_row += 1
+
+        # Spouse — importable when candidate has one and local has none
+        cand_spouse = self._cand_relative_data(cand, "spouse")
+        local_spouses = local.get("spouses") or []
+        local_spouse_label = "; ".join(
+            self._parent_label(s) for s in local_spouses if s
+        )
+        if cand_spouse or local_spouse_label:
+            importable = bool(cand_spouse) and not local_spouse_label
+            chk = self._attach_family_row(
+                next_row, _("Spouse"),
+                local_value=local_spouse_label,
+                cand_value=self._cand_parent_label(cand, "spouse"),
+                importable=importable,
+            )
+            if chk and importable:
+                self._family_checks["spouse"] = (chk, cand_spouse)
+            next_row += 1
+
+        # Children — one tickable row per candidate child; duplicates
+        # (same given+surname) render disabled.
+        cand_children = list(getattr(cand, "children", None) or [])
+        local_children = local.get("children") or []
+        local_child_keys = {self._child_key(c) for c in local_children}
+        if local_children and not cand_children:
+            ll_text = "; ".join(self._format_child(c) for c in local_children)
+            self.detail_grid.attach(Gtk.Label(label=_("Children"), xalign=0), 1, next_row, 1, 1)
+            lbl = Gtk.Label(label=ll_text, xalign=0)
+            lbl.set_selectable(True)
+            lbl.set_line_wrap(True)
+            self.detail_grid.attach(lbl, 2, next_row, 2, 1)
+            next_row += 1
+        else:
+            if local_children and cand_children:
+                ll_text = "; ".join(self._format_child(c) for c in local_children)
+                self.detail_grid.attach(Gtk.Label(label=_("Local children"), xalign=0), 1, next_row, 1, 1)
+                lbl = Gtk.Label(label=ll_text, xalign=0)
+                lbl.set_selectable(True)
+                lbl.set_line_wrap(True)
+                self.detail_grid.attach(lbl, 2, next_row, 2, 1)
+                next_row += 1
+            for child in cand_children:
+                dup = self._child_key(child) in local_child_keys
+                importable = not dup
+                chk = self._attach_family_row(
+                    next_row, _("Child"),
+                    local_value=_("(exists)") if dup else "",
+                    cand_value=self._format_child(child),
+                    importable=importable,
+                )
+                if chk and importable:
+                    self._family_checks["children"].append((chk, child))
+                next_row += 1
 
         if cand.detail_url:
             src = Gtk.Label(xalign=0)
@@ -527,6 +576,39 @@ class SearchBox(Gtk.Box):
         return f"{g} {s}".strip()
 
     @staticmethod
+    def _cand_relative_data(cand, role):
+        g = (getattr(cand, f"{role}_given", "") or "").strip()
+        s = (getattr(cand, f"{role}_surname", "") or "").strip()
+        if not g and not s:
+            return None
+        return {"given": g, "surname": s}
+
+    @staticmethod
+    def _child_key(c):
+        return (
+            (c.get("given") or "").strip().lower(),
+            (c.get("surname") or "").strip().lower(),
+        )
+
+    def _attach_family_row(self, row, label, local_value, cand_value, importable):
+        chk = None
+        if cand_value:
+            chk = Gtk.CheckButton()
+            chk.set_sensitive(importable)
+            chk.set_active(importable)
+            self.detail_grid.attach(chk, 0, row, 1, 1)
+        self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 1, row, 1, 1)
+        ll = Gtk.Label(label=local_value or "—", xalign=0)
+        ll.set_selectable(True)
+        ll.set_line_wrap(True)
+        self.detail_grid.attach(ll, 2, row, 1, 1)
+        cl = Gtk.Label(label=cand_value or "—", xalign=0)
+        cl.set_selectable(True)
+        cl.set_line_wrap(True)
+        self.detail_grid.attach(cl, 3, row, 1, 1)
+        return chk
+
+    @staticmethod
     def _format_child(c):
         g = (c.get("given") or "").strip()
         s = (c.get("surname") or "").strip()
@@ -549,14 +631,29 @@ class SearchBox(Gtk.Box):
         death_date  = picked("death_date",  c.death_date)
         death_place = picked("death_place", c.death_place)
 
+        family_sel = {}
+        for role in ("father", "mother", "spouse"):
+            entry = self._family_checks.get(role)
+            if entry:
+                chk, data = entry
+                if chk.get_active():
+                    family_sel[role] = data
+        ticked_children = [
+            data for (chk, data) in self._family_checks.get("children", [])
+            if chk.get_active()
+        ]
+        if ticked_children:
+            family_sel["children"] = ticked_children
+
         selected = {
             "birth": {"date_text": birth_date, "place": birth_place}
                 if (birth_date or birth_place) else None,
             "death": {"date_text": death_date, "place": death_place}
                 if (death_date or death_place) else None,
+            "family": family_sel or None,
             "source_url": c.detail_url,
         }
-        if not selected["birth"] and not selected["death"]:
+        if not selected["birth"] and not selected["death"] and not selected["family"]:
             self.status.set_text(_("Nothing ticked to merge."))
             return
         try:

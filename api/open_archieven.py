@@ -19,15 +19,7 @@ BIRTH_EVENTS = ("geboorte", "doop", "birth", "baptism")
 DEATH_EVENTS = ("overlijden", "begraven", "death", "burial")
 
 
-SUBJECT_RELATION_TYPES = {
-    "kind", "overledene", "begravene", "bruid", "bruidegom",
-    "geregistreerde", "hoofdpersoon",
-}
-SPOUSE_RELATION_TYPES = {
-    "bruid": "bruidegom",
-    "bruidegom": "bruid",
-}
-CHILD_RELATION_TYPES = {"kind"}
+PARTNER_ROLES = {"partner", "echtgenoot", "echtgenote", "weduwe", "weduwnaar"}
 
 
 class OpenArchievenClient(BaseConnector):
@@ -113,33 +105,69 @@ class OpenArchievenClient(BaseConnector):
             if pid:
                 by_pid[pid] = p
 
-        subject_rel = None
+        def norm(s):
+            return (s or "").strip().lower()
+
         roles_by_pid = {}
+        subject_role = ""
         for rel in relations:
             pid = (rel.get("a2a_PersonKeyRef") or {}).get("a2a_PersonKeyRef")
-            rtype = (rel.get("a2a_RelationType") or {}).get("a2a_RelationType", "") or ""
+            rtype = norm((rel.get("a2a_RelationType") or {}).get("a2a_RelationType", ""))
             if not pid:
                 continue
             roles_by_pid[pid] = rtype
             if pid == subject_pid:
-                subject_rel = rtype.lower()
+                subject_role = rtype
 
-        # Relation roles as they appear in A2A; case-insensitive compare.
-        def norm(s):
-            return (s or "").strip().lower()
-
+        # Role interpretation is relative to the subject, not absolute:
+        #   - Subject 'kind' (birth/baptism/death of subject):
+        #     vader/moeder = subject's parents, other 'kind' = siblings (skip).
+        #   - Subject 'vader'/'moeder' (parent in a child's deed):
+        #     the *other* parent role = spouse; 'kind' rows = subject's children.
+        #     vader/moeder is NOT the subject's own parent here — that would
+        #     turn the co-parent into a grandparent.
+        #   - Subject 'bruid'/'bruidegom' (marriage):
+        #     opposite role = spouse. A2A here doesn't disambiguate whose
+        #     parents 'vader'/'moeder' belong to, so skip parents.
+        #   - Subject 'overledene'/'begravene' (death/burial):
+        #     vader/moeder = parents; partner-style role = spouse.
         father_pid = mother_pid = spouse_pid = None
         child_pids = []
-        for pid, rtype in roles_by_pid.items():
-            rt = norm(rtype)
-            if rt == "vader":
-                father_pid = pid
-            elif rt == "moeder":
-                mother_pid = pid
-            elif rt in ("bruid", "bruidegom") and pid != subject_pid and subject_rel in ("bruid", "bruidegom"):
-                spouse_pid = pid
-            elif rt == "kind" and pid != subject_pid:
-                child_pids.append(pid)
+
+        if subject_role == "kind":
+            for pid, rt in roles_by_pid.items():
+                if pid == subject_pid:
+                    continue
+                if rt == "vader" and not father_pid:
+                    father_pid = pid
+                elif rt == "moeder" and not mother_pid:
+                    mother_pid = pid
+        elif subject_role in ("vader", "moeder"):
+            other_parent = "moeder" if subject_role == "vader" else "vader"
+            for pid, rt in roles_by_pid.items():
+                if pid == subject_pid:
+                    continue
+                if rt == other_parent and not spouse_pid:
+                    spouse_pid = pid
+                elif rt == "kind":
+                    child_pids.append(pid)
+        elif subject_role in ("bruid", "bruidegom"):
+            opposite = "bruidegom" if subject_role == "bruid" else "bruid"
+            for pid, rt in roles_by_pid.items():
+                if pid == subject_pid:
+                    continue
+                if rt == opposite and not spouse_pid:
+                    spouse_pid = pid
+        elif subject_role in ("overledene", "begravene"):
+            for pid, rt in roles_by_pid.items():
+                if pid == subject_pid:
+                    continue
+                if rt == "vader" and not father_pid:
+                    father_pid = pid
+                elif rt == "moeder" and not mother_pid:
+                    mother_pid = pid
+                elif rt in PARTNER_ROLES and not spouse_pid:
+                    spouse_pid = pid
 
         fg, fs = _name_of(by_pid.get(father_pid))
         mg, ms = _name_of(by_pid.get(mother_pid))

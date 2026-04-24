@@ -149,6 +149,106 @@ class FetchDetailsChildrenTest(unittest.TestCase):
         self.assertEqual(kid["birth"], "1856-02-17")
 
 
+class FetchDetailsParentSubjectTest(unittest.TestCase):
+    """Subject is 'Vader' or 'Moeder' in a child's deed.
+
+    The co-parent must be the subject's spouse — NOT a second mother/father.
+    'Kind' rows are the subject's children. Regression: previously the
+    code blindly mapped any 'moeder' role to mother_given, so the spouse
+    surfaced as the subject's own mother.
+    """
+
+    def test_father_subject_spouse_is_mother_role(self):
+        client = OpenArchievenClient()
+        subject = "Person:DAD"
+        record = {
+            "a2a_Person": [
+                _person(subject, "Jan Herman", "Gerlacius"),
+                _person("Person:MOM", "Anna Clasina", "Bout"),
+                _person("Person:KID", "Anna Adriana Sophia", "Gerlacius",
+                        birth=(1820, 5, 3)),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Vader"),
+                _rel("Person:MOM", "Moeder"),
+                _rel("Person:KID", "Kind"),
+            ],
+        }
+        client._detail_cache[("elo", "abc")] = record
+        cand = ExternalPerson(
+            source="openarchieven",
+            source_id="abc",
+            given="Jan Herman",
+            surname="Gerlacius",
+            raw={"archive_code": "elo", "identifier": "abc", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.spouse_given, "Anna Clasina")
+        self.assertEqual(cand.spouse_surname, "Bout")
+        self.assertEqual(cand.father_given, "")
+        self.assertEqual(cand.father_surname, "")
+        self.assertEqual(cand.mother_given, "")
+        self.assertEqual(cand.mother_surname, "")
+        self.assertEqual(len(cand.children), 1)
+        self.assertEqual(cand.children[0]["given"], "Anna Adriana Sophia")
+        self.assertEqual(cand.children[0]["surname"], "Gerlacius")
+
+    def test_mother_subject_spouse_is_father_role(self):
+        client = OpenArchievenClient()
+        subject = "Person:MOM"
+        record = {
+            "a2a_Person": [
+                _person(subject, "Anna", "Bout"),
+                _person("Person:DAD", "Jan", "Gerlacius"),
+                _person("Person:KID", "Helena", "Gerlacius"),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Moeder"),
+                _rel("Person:DAD", "Vader"),
+                _rel("Person:KID", "Kind"),
+            ],
+        }
+        client._detail_cache[("elo", "xy")] = record
+        cand = ExternalPerson(
+            source="openarchieven",
+            source_id="xy",
+            raw={"archive_code": "elo", "identifier": "xy", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.spouse_given, "Jan")
+        self.assertEqual(cand.spouse_surname, "Gerlacius")
+        self.assertEqual(cand.mother_given, "")
+        self.assertEqual(cand.father_given, "")
+        self.assertEqual(len(cand.children), 1)
+
+    def test_kind_siblings_are_ignored(self):
+        """Other 'Kind' rows in the subject's own birth deed are siblings,
+        not subject's children. Must not land in cand.children."""
+        client = OpenArchievenClient()
+        subject = "Person:KID"
+        record = {
+            "a2a_Person": [
+                _person(subject, "Helena", "Gerlacius"),
+                _person("Person:SIB", "Piet", "Gerlacius"),
+                _person("Person:DAD", "Jan", "Gerlacius"),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Kind"),
+                _rel("Person:SIB", "Kind"),
+                _rel("Person:DAD", "Vader"),
+            ],
+        }
+        client._detail_cache[("elo", "z")] = record
+        cand = ExternalPerson(
+            source="openarchieven",
+            source_id="z",
+            raw={"archive_code": "elo", "identifier": "z", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.father_given, "Jan")
+        self.assertEqual(cand.children, [])
+
+
 class FetchDetailsGuardsTest(unittest.TestCase):
 
     def test_missing_pid_skips(self):

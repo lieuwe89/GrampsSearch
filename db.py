@@ -6,16 +6,19 @@ helpers for merging approved external data back into the GRAMPS db.
 
 from gramps.gen.const import GRAMPS_LOCALE as glocale
 from gramps.gen.lib import (
+    ChildRef,
+    Citation,
+    Date,
     Event,
     EventRef,
     EventType,
-    Date,
+    Family,
     Name,
+    Person,
     Place,
     PlaceName,
-    Surname,
     Source,
-    Citation,
+    Surname,
 )
 from gramps.gen.db import DbTxn
 
@@ -177,6 +180,12 @@ class GrampsDb:
           - birth: {"date_text": str|None, "place": str|None}
           - death: {"date_text": str|None, "place": str|None}
           - names: [{"given": str, "surname": str}]
+          - family: {
+                "father":  {"given","surname"} | None,
+                "mother":  {"given","surname"} | None,
+                "spouse":  {"given","surname"} | None,
+                "children": [{"given","surname","birth"?}],
+            }
           - source_url: str
         """
         with DbTxn(_("GrampsSearch merge"), self.db) as trans:
@@ -191,6 +200,8 @@ class GrampsDb:
 
             for alt in selected.get("names", []) or []:
                 self._add_alternate_name(person, alt)
+
+            self._import_family(trans, person, selected.get("family") or {}, citation_handle)
 
             self.db.commit_person(person, trans)
 
@@ -264,3 +275,137 @@ class GrampsDb:
         surname.set_surname(alt.get("surname", ""))
         n.add_surname(surname)
         person.add_alternate_name(n)
+
+    # ------------------------------------------------------------------
+    # Family import (parents / spouse / children)
+    # ------------------------------------------------------------------
+
+    def _import_family(self, trans, person, family_sel, citation_handle):
+        """Create ticked relatives as new Person records and link via Family."""
+        father_d = family_sel.get("father")
+        mother_d = family_sel.get("mother")
+        spouse_d = family_sel.get("spouse")
+        children_d = family_sel.get("children") or []
+
+        father_p = self._create_related_person(trans, "father", father_d, citation_handle) if father_d else None
+        mother_p = self._create_related_person(trans, "mother", mother_d, citation_handle) if mother_d else None
+        if father_p or mother_p:
+            self._link_parents(
+                trans,
+                person,
+                father_handle=father_p.handle if father_p else None,
+                mother_handle=mother_p.handle if mother_p else None,
+            )
+
+        spouse_family_handle = None
+        if spouse_d:
+            spouse_p = self._create_related_person(trans, "spouse", spouse_d, citation_handle)
+            fam = self._link_spouse(trans, person, spouse_p)
+            spouse_family_handle = fam.handle
+
+        for child_d in children_d:
+            child_p = self._create_related_person(trans, "child", child_d, citation_handle)
+            self._link_child(trans, person, child_p, spouse_family_handle)
+
+    def _create_related_person(self, trans, role, data, citation_handle):
+        """Create new Person with primary name, optional birth event, citation."""
+        p = Person()
+        n = Name()
+        n.set_first_name(data.get("given", "") or "")
+        sn = Surname()
+        sn.set_surname(data.get("surname", "") or "")
+        n.add_surname(sn)
+        p.set_primary_name(n)
+        if role == "father":
+            p.set_gender(Person.MALE)
+        elif role == "mother":
+            p.set_gender(Person.FEMALE)
+        else:
+            p.set_gender(Person.UNKNOWN)
+        if citation_handle:
+            p.add_citation(citation_handle)
+        self.db.add_person(p, trans)
+
+        birth_text = data.get("birth") or data.get("birth_date")
+        if birth_text:
+            ev = Event()
+            ev.set_type(EventType(EventType.BIRTH))
+            d = Date()
+            d.set_as_text(birth_text)
+            ev.set_date_object(d)
+            if citation_handle:
+                ev.add_citation(citation_handle)
+            self.db.add_event(ev, trans)
+            ref = EventRef()
+            ref.ref = ev.handle
+            p.set_birth_ref(ref)
+
+        self.db.commit_person(p, trans)
+        return p
+
+    def _link_parents(self, trans, person, father_handle=None, mother_handle=None):
+        """Attach father/mother to person's main-parents family (creating it if absent)."""
+        fam_h = person.get_main_parents_family_handle()
+        if fam_h:
+            family = self.db.get_family_from_handle(fam_h)
+        else:
+            family = Family()
+            self.db.add_family(family, trans)
+            cref = ChildRef()
+            cref.ref = person.handle
+            family.add_child_ref(cref)
+            person.add_parent_family_handle(family.handle)
+
+        if father_handle and not family.get_father_handle():
+            family.set_father_handle(father_handle)
+            father = self.db.get_person_from_handle(father_handle)
+            father.add_family_handle(family.handle)
+            self.db.commit_person(father, trans)
+        if mother_handle and not family.get_mother_handle():
+            family.set_mother_handle(mother_handle)
+            mother = self.db.get_person_from_handle(mother_handle)
+            mother.add_family_handle(family.handle)
+            self.db.commit_person(mother, trans)
+
+        self.db.commit_family(family, trans)
+
+    def _link_spouse(self, trans, person, spouse_person):
+        """Create new Family linking `person` and `spouse_person`."""
+        family = Family()
+        self.db.add_family(family, trans)
+        if person.get_gender() == Person.FEMALE:
+            family.set_mother_handle(person.handle)
+            family.set_father_handle(spouse_person.handle)
+        else:
+            family.set_father_handle(person.handle)
+            family.set_mother_handle(spouse_person.handle)
+        person.add_family_handle(family.handle)
+        spouse_person.add_family_handle(family.handle)
+        self.db.commit_family(family, trans)
+        self.db.commit_person(spouse_person, trans)
+        return family
+
+    def _link_child(self, trans, person, child_person, preferred_family_handle=None):
+        """Add child to person's family. Prefer spouse family; else first existing; else create solo."""
+        fam_h = preferred_family_handle
+        if not fam_h:
+            fam_handles = person.get_family_handle_list() or []
+            fam_h = fam_handles[0] if fam_handles else None
+        if fam_h:
+            family = self.db.get_family_from_handle(fam_h)
+        else:
+            family = Family()
+            if person.get_gender() == Person.FEMALE:
+                family.set_mother_handle(person.handle)
+            else:
+                family.set_father_handle(person.handle)
+            self.db.add_family(family, trans)
+            person.add_family_handle(family.handle)
+
+        cref = ChildRef()
+        cref.ref = child_person.handle
+        family.add_child_ref(cref)
+        child_person.add_parent_family_handle(family.handle)
+
+        self.db.commit_family(family, trans)
+        self.db.commit_person(child_person, trans)
