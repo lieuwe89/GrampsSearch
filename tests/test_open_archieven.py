@@ -16,7 +16,15 @@ from api.base import ExternalPerson
 from api.open_archieven import OpenArchievenClient
 
 
-def _person(pid, first, last, birth=None):
+def _date_block(y, m=0, d=0):
+    return {
+        "a2a_Year": {"a2a_Year": str(y)},
+        "a2a_Month": {"a2a_Month": str(m)} if m else {},
+        "a2a_Day": {"a2a_Day": str(d)} if d else {},
+    }
+
+
+def _person(pid, first, last, birth=None, death=None):
     p = {
         "pid": pid,
         "a2a_PersonName": {
@@ -25,13 +33,19 @@ def _person(pid, first, last, birth=None):
         },
     }
     if birth:
-        y, m, d = birth
-        p["a2a_BirthDate"] = {
-            "a2a_Year": {"a2a_Year": str(y)},
-            "a2a_Month": {"a2a_Month": str(m)} if m else {},
-            "a2a_Day": {"a2a_Day": str(d)} if d else {},
-        }
+        p["a2a_BirthDate"] = _date_block(*birth)
+    if death:
+        p["a2a_DeathDate"] = _date_block(*death)
     return p
+
+
+def _event(date=None, place=""):
+    ev = {}
+    if date:
+        ev["a2a_EventDate"] = _date_block(*date)
+    if place:
+        ev["a2a_EventPlace"] = {"a2a_Place": place}
+    return ev
 
 
 def _rel(pid, rtype):
@@ -273,6 +287,116 @@ class FetchDetailsGuardsTest(unittest.TestCase):
         client.fetch_details(cand)
         # No cache miss — nothing fetched, nothing changed.
         self.assertTrue(cand.details_fetched)
+
+
+class FetchDetailsPhase2EventsTest(unittest.TestCase):
+    """A2A records often carry life-event dates per person and an event
+    block at the deed level. Phase 2 pulls parent/spouse birth+death
+    dates and, for marriage deeds, the event date/place.
+    """
+
+    def test_parent_birth_death_populated(self):
+        client = OpenArchievenClient()
+        subject = "Person:SUBJ"
+        record = {
+            "a2a_Person": [
+                _person(subject, "Helena", "Wichers"),
+                _person("Person:DAD", "Edzard", "Wichers",
+                        birth=(1820, 6, 3), death=(1890, 12, 1)),
+                _person("Person:MOM", "Susanna", "Kluppel",
+                        birth=(1825,), death=(1895, 4, 0)),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Kind"),
+                _rel("Person:DAD", "Vader"),
+                _rel("Person:MOM", "Moeder"),
+            ],
+        }
+        client._detail_cache[("raa", "abc")] = record
+        cand = ExternalPerson(
+            source="openarchieven", source_id="abc",
+            raw={"archive_code": "raa", "identifier": "abc", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.father_birth, "1820-06-03")
+        self.assertEqual(cand.father_death, "1890-12-01")
+        self.assertEqual(cand.mother_birth, "1825")
+        self.assertEqual(cand.mother_death, "1895-04")
+
+    def test_marriage_event_populates_for_bruid(self):
+        client = OpenArchievenClient()
+        subject = "Person:BRIDE"
+        record = {
+            "a2a_Event": _event(date=(1870, 6, 12), place="Groningen"),
+            "a2a_Person": [
+                _person(subject, "Anna", "Knuit"),
+                _person("Person:GROOM", "Jan", "Vries",
+                        birth=(1843, 2, 10), death=(1910, 9, 9)),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Bruid"),
+                _rel("Person:GROOM", "Bruidegom"),
+            ],
+        }
+        client._detail_cache[("gra", "m1")] = record
+        cand = ExternalPerson(
+            source="openarchieven", source_id="m1",
+            raw={"archive_code": "gra", "identifier": "m1", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.marriage_date, "1870-06-12")
+        self.assertEqual(cand.marriage_place, "Groningen")
+        self.assertEqual(cand.spouse_birth, "1843-02-10")
+        self.assertEqual(cand.spouse_death, "1910-09-09")
+
+    def test_marriage_fields_empty_for_kind_subject(self):
+        # Deed is a birth deed; event date here is the subject's birth,
+        # not a marriage — must not bleed into marriage_date.
+        client = OpenArchievenClient()
+        subject = "Person:KID"
+        record = {
+            "a2a_Event": _event(date=(1856, 2, 17), place="Leermens"),
+            "a2a_Person": [
+                _person(subject, "Klaas", "Hansen"),
+                _person("Person:DAD", "Jakob", "Hansen"),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Kind"),
+                _rel("Person:DAD", "Vader"),
+            ],
+        }
+        client._detail_cache[("raa", "b")] = record
+        cand = ExternalPerson(
+            source="openarchieven", source_id="b",
+            raw={"archive_code": "raa", "identifier": "b", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.marriage_date, "")
+        self.assertEqual(cand.marriage_place, "")
+
+    def test_missing_per_person_dates_leave_fields_empty(self):
+        # Vanilla record with no per-person dates — fields stay empty,
+        # no crash.
+        client = OpenArchievenClient()
+        subject = "Person:S"
+        record = {
+            "a2a_Person": [
+                _person(subject, "A", "B"),
+                _person("Person:DAD", "C", "D"),
+            ],
+            "a2a_RelationEP": [
+                _rel(subject, "Kind"),
+                _rel("Person:DAD", "Vader"),
+            ],
+        }
+        client._detail_cache[("x", "y")] = record
+        cand = ExternalPerson(
+            source="openarchieven", source_id="y",
+            raw={"archive_code": "x", "identifier": "y", "pid": subject},
+        )
+        client.fetch_details(cand)
+        self.assertEqual(cand.father_birth, "")
+        self.assertEqual(cand.father_death, "")
 
 
 if __name__ == "__main__":

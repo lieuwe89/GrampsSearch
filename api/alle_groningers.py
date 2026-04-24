@@ -80,6 +80,10 @@ CHILD_ROLES_FOR_SUBJECT = {
 BIRTH_SUBJECTS = frozenset({"kind"})
 # Subjects whose deed *is* their death event (civil death, burial).
 DEATH_SUBJECTS = frozenset({"overledene", "begravene"})
+# Subjects whose deed *is* their marriage event. Parents of bride/groom
+# in the same deed were marrying off their child, not themselves, so
+# their own wedding date isn't in this record.
+MARRIAGE_SUBJECTS = frozenset({"bruid", "bruidegom"})
 
 # Age parsing — Memorix writes `leeftijd` as "33 jaar", "13 weken",
 # "3 maanden", "10 dagen", sometimes abbreviated or with punctuation.
@@ -214,6 +218,15 @@ class AlleGroningersClient(BaseConnector):
         )
         spouse_g, spouse_s = self._spouse_from_siblings(rec, by_deed)
         children = self._children_from_siblings(rec, by_deed)
+        father_birth, mother_birth = self._parent_birth_years_from_siblings(
+            rec, by_deed
+        )
+        spouse_birth = self._spouse_birth_year_from_siblings(rec, by_deed)
+        # AG deeds don't expose parent/spouse death dates (a parent in a
+        # birth/death/marriage deed isn't dying in that deed), so the
+        # {father,mother,spouse}_death fields stay empty here.
+        marriage_date = event_date if role in MARRIAGE_SUBJECTS else ""
+        marriage_place = event_place if role in MARRIAGE_SUBJECTS else ""
 
         uuid = rec.get("entity_uuid", "")
         return ExternalPerson(
@@ -232,6 +245,11 @@ class AlleGroningersClient(BaseConnector):
             mother_surname=mother_s,
             spouse_given=spouse_g,
             spouse_surname=spouse_s,
+            father_birth=father_birth,
+            mother_birth=mother_birth,
+            spouse_birth=spouse_birth,
+            marriage_date=marriage_date or "",
+            marriage_place=marriage_place,
             # Non-parent subjects (kind/overledene/bruid/bruidegom) don't
             # have their own children in this deed — grandparents show up
             # only in the grandchild's deed and a reverse query isn't
@@ -346,6 +364,62 @@ class AlleGroningersClient(BaseConnector):
             birth = event_date if cls._role_of(sib) == "kind" else ""
             children.append({"given": g, "surname": s, "birth": birth})
         return children
+
+    @classmethod
+    def _parent_birth_years_from_siblings(cls, rec: dict, by_deed: dict):
+        """Derive father/mother birth years from their sibling rows'
+        `leeftijd` + the deed date. Returns ("", "") when the record
+        has no sibling fetch or the parent rows lack leeftijd.
+        """
+        role = cls._role_of(rec)
+        parent_roles = PARENT_ROLES_FOR_SUBJECT.get(role)
+        if not parent_roles:
+            return "", ""
+        father_role, mother_role = parent_roles
+        deed_id = rec.get("deed_id")
+        if not deed_id:
+            return "", ""
+        siblings = by_deed.get(deed_id, []) if by_deed else []
+        event_date = (rec.get("metadata", {}) or {}).get("datum") or ""
+        father_birth = mother_birth = ""
+        for sib in siblings:
+            if sib is rec:
+                continue
+            sib_role = cls._role_of(sib)
+            if sib_role not in (father_role, mother_role):
+                continue
+            sm = sib.get("metadata", {}) or {}
+            derived = cls._derive_birth_year(sm.get("leeftijd", ""), event_date)
+            if not derived:
+                continue
+            if sib_role == father_role and not father_birth:
+                father_birth = derived
+            elif sib_role == mother_role and not mother_birth:
+                mother_birth = derived
+        return father_birth, mother_birth
+
+    @classmethod
+    def _spouse_birth_year_from_siblings(cls, rec: dict, by_deed: dict):
+        """Derive spouse birth year from the opposite-role sibling's
+        `leeftijd` + deed date. Returns "" when unavailable.
+        """
+        role = cls._role_of(rec)
+        spouse_role = SPOUSE_ROLE_FOR_SUBJECT.get(role)
+        if not spouse_role:
+            return ""
+        deed_id = rec.get("deed_id")
+        if not deed_id:
+            return ""
+        siblings = by_deed.get(deed_id, []) if by_deed else []
+        event_date = (rec.get("metadata", {}) or {}).get("datum") or ""
+        for sib in siblings:
+            if sib is rec or cls._role_of(sib) != spouse_role:
+                continue
+            sm = sib.get("metadata", {}) or {}
+            derived = cls._derive_birth_year(sm.get("leeftijd", ""), event_date)
+            if derived:
+                return derived
+        return ""
 
     @staticmethod
     def _derive_birth_year(leeftijd, event_date):

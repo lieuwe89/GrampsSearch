@@ -179,6 +179,27 @@ class OpenArchievenClient(BaseConnector):
         person.spouse_given = person.spouse_given or sg
         person.spouse_surname = person.spouse_surname or ss
 
+        # Phase 2: per-related-person birth/death dates when the A2A
+        # record carries them. A2A always keeps each person's own
+        # life-event dates distinct from the deed event, so using the
+        # per-person blocks is correct regardless of which role they
+        # played in this deed.
+        person.father_birth = person.father_birth or _birth_date_of(by_pid.get(father_pid))
+        person.father_death = person.father_death or _death_date_of(by_pid.get(father_pid))
+        person.mother_birth = person.mother_birth or _birth_date_of(by_pid.get(mother_pid))
+        person.mother_death = person.mother_death or _death_date_of(by_pid.get(mother_pid))
+        person.spouse_birth = person.spouse_birth or _birth_date_of(by_pid.get(spouse_pid))
+        person.spouse_death = person.spouse_death or _death_date_of(by_pid.get(spouse_pid))
+
+        # Marriage event: only meaningful when subject is bruid/bruidegom,
+        # because that's when the deed event *is* the marriage. Other
+        # subjects (kind / overledene / vader / moeder) have their own
+        # event type (birth / death / child's birth) in the same slot.
+        if subject_role in ("bruid", "bruidegom"):
+            mdate, mplace = _event_date_place(record)
+            person.marriage_date = person.marriage_date or mdate
+            person.marriage_place = person.marriage_place or mplace
+
         kids = []
         for cpid in child_pids:
             cg, cs = _name_of(by_pid.get(cpid))
@@ -314,3 +335,35 @@ def _birth_date_of(a2a_person):
     if not a2a_person:
         return ""
     return OpenArchievenClient._fmt_date_a2a(a2a_person.get("a2a_BirthDate"))
+
+
+def _death_date_of(a2a_person):
+    if not a2a_person:
+        return ""
+    return OpenArchievenClient._fmt_date_a2a(a2a_person.get("a2a_DeathDate"))
+
+
+def _event_date_place(record):
+    """Pull the deed event's date + place from an A2A record.
+
+    A2A nests the top-level event under `a2a_Event`. Structure varies
+    by archive — event date follows the same nested year/month/day
+    shape as `a2a_BirthDate`; place is usually a string under
+    `a2a_EventPlace` > `a2a_Place`. Returns ("", "") if neither present.
+    """
+    if not isinstance(record, dict):
+        return "", ""
+    event = record.get("a2a_Event") or {}
+    if isinstance(event, list):
+        event = event[0] if event else {}
+    if not isinstance(event, dict):
+        return "", ""
+    date = OpenArchievenClient._fmt_date_a2a(event.get("a2a_EventDate")) or ""
+    place_block = event.get("a2a_EventPlace") or {}
+    if isinstance(place_block, dict):
+        place = (place_block.get("a2a_Place") or "")
+        if isinstance(place, dict):
+            place = place.get("a2a_Place") or ""
+    else:
+        place = ""
+    return date, (place.strip() if isinstance(place, str) else "")

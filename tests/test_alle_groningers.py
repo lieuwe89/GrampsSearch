@@ -285,5 +285,71 @@ class ParentSubjectFamilyTest(unittest.TestCase):
         self.assertEqual(p.spouse_given, "Geertruida")
 
 
+class Phase2EventsTest(unittest.TestCase):
+    """Phase 2: parent/spouse birth years derived from leeftijd, and
+    marriage date/place inherited when the deed is a marriage deed.
+    """
+
+    def setUp(self):
+        self.c = AlleGroningersClient()
+
+    def test_kind_gets_parent_birth_years_from_leeftijd(self):
+        child = _rec("bs_g_kind", "Klaas", "Hansen",
+                     datum="1862-04-15", deed_id="D1")
+        father = _rec("bs_g_vader", "Jakob", "Hansen",
+                      datum="1862-04-15", leeftijd="40 jaar", deed_id="D1")
+        mother = _rec("bs_g_moeder", "Geertruida", "Werkman",
+                      datum="1862-04-15", leeftijd="37 jaar", deed_id="D1")
+        by_deed = {"D1": [child, father, mother]}
+        p = self.c._normalize(child, by_deed)
+        self.assertEqual(p.father_birth, "1822")
+        self.assertEqual(p.mother_birth, "1825")
+        # No death data on birth deeds.
+        self.assertEqual(p.father_death, "")
+
+    def test_no_leeftijd_leaves_birth_empty(self):
+        child = _rec("bs_g_kind", "Klaas", "Hansen",
+                     datum="1862-04-15", deed_id="D1")
+        father = _rec("bs_g_vader", "Jakob", "Hansen", deed_id="D1")
+        by_deed = {"D1": [child, father]}
+        p = self.c._normalize(child, by_deed)
+        self.assertEqual(p.father_birth, "")
+
+    def test_bruid_gets_marriage_and_spouse_birth(self):
+        bride = _rec("bs_h_bruid", "Anna", "Knuit",
+                     datum="1870-06-12", plaats="Groningen",
+                     leeftijd="47 jaar", deed_id="M1")
+        groom = _rec("bs_h_bruidegom", "Jan", "Vries",
+                     datum="1870-06-12", leeftijd="50 jaar", deed_id="M1")
+        by_deed = {"M1": [bride, groom]}
+        p = self.c._normalize(bride, by_deed)
+        self.assertEqual(p.marriage_date, "1870-06-12")
+        self.assertEqual(p.marriage_place, "Groningen")
+        self.assertEqual(p.spouse_birth, "1820")
+
+    def test_kind_subject_has_no_marriage(self):
+        # Birth deed — marriage fields must stay empty.
+        child = _rec("bs_g_kind", "Klaas", "Hansen",
+                     datum="1862-04-15", plaats="Leermens", deed_id="D1")
+        p = self.c._normalize(child, {"D1": [child]})
+        self.assertEqual(p.marriage_date, "")
+        self.assertEqual(p.marriage_place, "")
+
+    def test_vaderbruid_marriage_fields_stay_empty(self):
+        # Parent-of-bride subject: the deed event is their child's
+        # wedding, not theirs.
+        vb = _rec("bs_h_vaderbruid", "Jacobus", "Knuit",
+                  datum="1870-06-12", plaats="Groningen", deed_id="M1")
+        mb = _rec("bs_h_moederbruid", "Anna", "Brinker",
+                  datum="1870-06-12", leeftijd="65 jaar", deed_id="M1")
+        bride = _rec("bs_h_bruid", "Anna", "Knuit", deed_id="M1")
+        by_deed = {"M1": [vb, mb, bride]}
+        p = self.c._normalize(vb, by_deed)
+        self.assertEqual(p.marriage_date, "")
+        self.assertEqual(p.marriage_place, "")
+        # Spouse birth still derivable from moederbruid's leeftijd.
+        self.assertEqual(p.spouse_birth, "1805")
+
+
 if __name__ == "__main__":
     unittest.main()

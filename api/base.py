@@ -69,6 +69,19 @@ class ExternalPerson:
     mother_surname: str = ""
     spouse_given: str = ""
     spouse_surname: str = ""
+    # Phase 2 related-person events. Empty when the connector can't
+    # extract them. Birth/death for parents/spouse come from explicit
+    # dates on the detail record, or (for AG) are derived from
+    # age-at-event. Marriage date/place populated when the candidate's
+    # deed is a marriage and the subject is bruid/bruidegom.
+    father_birth: str = ""
+    father_death: str = ""
+    mother_birth: str = ""
+    mother_death: str = ""
+    spouse_birth: str = ""
+    spouse_death: str = ""
+    marriage_date: str = ""
+    marriage_place: str = ""
     # Each child: {"given": str, "surname": str, "birth": str}.
     children: List[dict] = field(default_factory=list)
     # True once the connector has fetched the per-candidate detail
