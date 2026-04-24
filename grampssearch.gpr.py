@@ -10,7 +10,7 @@ register(
     id="grampssearch",
     name=_("GrampsSearch"),
     description=_("Find missing genealogical data from Dutch archive APIs and merge into the local database"),
-    version="0.3.0",
+    version="0.4.0",
     gramps_target_version=MODULE_VERSION,
     status=STABLE,
     fname="tool.py",
