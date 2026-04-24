@@ -98,7 +98,14 @@ class AlleGroningersClient(BaseConnector):
     source_name = "allegroningers"
     base_url = "https://webservices.memorix.nl/genealogy/person"
     api_key = "6976bb7e-0c61-4f03-bf5b-df645d5fd086"
-    detail_url_tmpl = "https://www.allegroningers.nl/zoeken-op-naam/persons/{uuid}"
+    # AG site is an Angular SPA. Routes registered: /persons (list),
+    # /deeds/:id?person=. There is no /persons/:id — unmatched paths
+    # fall through to otherwise("/not-found"). Link to the deed and
+    # highlight the person via the `person` query param; the site's
+    # picIdFilter matches the person row whose `id` equals that value.
+    detail_url_tmpl = (
+        "https://www.allegroningers.nl/zoeken-op-naam/deeds/{deed_id}?person={person_id}"
+    )
 
     def __init__(self):
         # Per-instance sibling cache keyed by deed_id. The /person query
@@ -229,16 +236,23 @@ class AlleGroningersClient(BaseConnector):
         marriage_place = event_place if role in MARRIAGE_SUBJECTS else ""
 
         uuid = rec.get("entity_uuid", "")
+        person_id = str(rec.get("id") or "")
+        deed_id = rec.get("deed_id") or ""
+        detail_url = (
+            self.detail_url_tmpl.format(deed_id=deed_id, person_id=person_id)
+            if deed_id and person_id
+            else ""
+        )
         return ExternalPerson(
             source=self.source_name,
-            source_id=uuid or str(rec.get("id", "")),
+            source_id=uuid or person_id,
             given=given,
             surname=surname,
             birth_date=birth_date,
             birth_place=birth_place,
             death_date=death_date,
             death_place=death_place,
-            detail_url=self.detail_url_tmpl.format(uuid=uuid) if uuid else "",
+            detail_url=detail_url,
             father_given=father_g,
             father_surname=father_s,
             mother_given=mother_g,
