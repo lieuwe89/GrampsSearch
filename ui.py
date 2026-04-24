@@ -573,7 +573,24 @@ class SearchBox(Gtk.Box):
     def _cand_parent_label(cand, role):
         g = (getattr(cand, f"{role}_given", "") or "").strip()
         s = (getattr(cand, f"{role}_surname", "") or "").strip()
-        return f"{g} {s}".strip()
+        base = f"{g} {s}".strip()
+        parts = []
+        birth = (getattr(cand, f"{role}_birth", "") or "").strip()
+        death = (getattr(cand, f"{role}_death", "") or "").strip()
+        if birth:
+            parts.append(f"b. {birth}")
+        if death:
+            parts.append(f"d. {death}")
+        if role == "spouse":
+            mdate = (getattr(cand, "marriage_date", "") or "").strip()
+            mplace = (getattr(cand, "marriage_place", "") or "").strip()
+            m = " ".join(x for x in (mdate, mplace) if x)
+            if m:
+                parts.append(f"m. {m}")
+        if not parts:
+            return base
+        extra = ", ".join(parts)
+        return f"{base} ({extra})" if base else f"({extra})"
 
     @staticmethod
     def _cand_relative_data(cand, role):
@@ -581,7 +598,21 @@ class SearchBox(Gtk.Box):
         s = (getattr(cand, f"{role}_surname", "") or "").strip()
         if not g and not s:
             return None
-        return {"given": g, "surname": s}
+        data = {"given": g, "surname": s}
+        birth = (getattr(cand, f"{role}_birth", "") or "").strip()
+        death = (getattr(cand, f"{role}_death", "") or "").strip()
+        if birth:
+            data["birth"] = birth
+        if death:
+            data["death"] = death
+        if role == "spouse":
+            mdate = (getattr(cand, "marriage_date", "") or "").strip()
+            mplace = (getattr(cand, "marriage_place", "") or "").strip()
+            if mdate:
+                data["marriage_date"] = mdate
+            if mplace:
+                data["marriage_place"] = mplace
+        return data
 
     @staticmethod
     def _child_key(c):

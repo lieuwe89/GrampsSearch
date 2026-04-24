@@ -302,6 +302,12 @@ class GrampsDb:
             spouse_p = self._create_related_person(trans, "spouse", spouse_d, citation_handle)
             fam = self._link_spouse(trans, person, spouse_p)
             spouse_family_handle = fam.handle
+            m_date = spouse_d.get("marriage_date", "")
+            m_place = spouse_d.get("marriage_place", "")
+            if m_date or m_place:
+                self._add_family_event(
+                    trans, fam, EventType.MARRIAGE, m_date, m_place, citation_handle
+                )
 
         for child_d in children_d:
             child_p = self._create_related_person(trans, "child", child_d, citation_handle)
@@ -340,8 +346,40 @@ class GrampsDb:
             ref.ref = ev.handle
             p.set_birth_ref(ref)
 
+        death_text = data.get("death") or data.get("death_date")
+        if death_text:
+            ev = Event()
+            ev.set_type(EventType(EventType.DEATH))
+            d = Date()
+            d.set_as_text(death_text)
+            ev.set_date_object(d)
+            if citation_handle:
+                ev.add_citation(citation_handle)
+            self.db.add_event(ev, trans)
+            ref = EventRef()
+            ref.ref = ev.handle
+            p.set_death_ref(ref)
+
         self.db.commit_person(p, trans)
         return p
+
+    def _add_family_event(self, trans, family, etype, date_text, place_text, citation_handle):
+        ev = Event()
+        ev.set_type(EventType(etype))
+        if date_text:
+            d = Date()
+            d.set_as_text(date_text)
+            ev.set_date_object(d)
+        if place_text:
+            ph = self._ensure_place(trans, place_text)
+            ev.set_place_handle(ph)
+        if citation_handle:
+            ev.add_citation(citation_handle)
+        self.db.add_event(ev, trans)
+        ref = EventRef()
+        ref.ref = ev.handle
+        family.add_event_ref(ref)
+        self.db.commit_family(family, trans)
 
     def _link_parents(self, trans, person, father_handle=None, mother_handle=None):
         """Attach father/mother to person's main-parents family (creating it if absent)."""
