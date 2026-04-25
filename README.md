@@ -39,6 +39,12 @@ checkboxes so you stay in control of what lands in your database.
   local record is empty; you override freely. Merges write only the
   ticked fields as a single atomic transaction with a Source +
   Citation containing the archive detail URL.
+- **Pre-merge validation** — Candidates that are chronologically
+  impossible (e.g. death before birth, child born after father's
+  death) are dropped at scan time. Remaining candidates have any
+  plausibility warnings shown inline in the merge dialog with
+  per-row icons; the Merge button is gated on configurable severity
+  thresholds.
 - **Clickable source URL** — Each candidate row renders its archive
   detail page as a link; one click opens the record in your
   default browser for verification.

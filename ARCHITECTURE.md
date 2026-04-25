@@ -30,6 +30,7 @@ GrampsSearch/
 ├── names.py              parse_name — Dutch tussenvoegsel / patronymic splitter
 ├── prefs.py              Config key registration + PreferencesDialog
 ├── ui.py                 SearchBox — scan worker, TreeStore, merge grid
+├── validation.py         Pre-merge genealogical impossibility checks
 ├── api/
 │   ├── __init__.py       Re-exports all connectors
 │   ├── base.py           BaseConnector, ExternalPerson, SSL context
@@ -140,6 +141,29 @@ Limitation: plain (non-comma) compound surnames like
 `Jan Alberda van Bloemersma` are ambiguous without a given-name
 dictionary. Archives we care about give us either comma form or
 separate fields, so in practice the plain-form case is rare.
+
+### `validation.py`
+
+Pre-merge genealogical impossibility checks. The rule engine
+(`_before`, `_overlaps`, `run_rules`, `run_rules_subset`) is a
+vendored copy of GrampsClean v0.4 `tab_impossibilities.py`; the
+header comment marks the sync point so future drift is a one-line
+diff. Two public entry points:
+
+- `validate_candidate(local, cand, thresholds)` — called by the
+  scan worker after `filter_and_rank`. Drops candidates with any
+  Error finding (rules R01, R07, R08, R09).
+- `validate_merge(local, selected, neighborhood, thresholds)` —
+  called live from the merge dialog (on each checkbox toggle) and
+  once more defensively before commit. Runs rules R01, R02,
+  R07–R13.
+
+Both build a synthetic `{"persons": ..., "families": ...}`
+snapshot shaped exactly like GrampsClean's. R03/R04 (duplicate
+events), R14 (overlapping marriages), and R15 (circular ancestry)
+are out of scope: the per-field merge UI prevents duplicates by
+construction, and R14/R15 require a full-DB scan covered by
+GrampsClean's standalone audit.
 
 ### UI — `ui.py`
 
@@ -282,6 +306,13 @@ sessions:
 | `grampssearch.use_openarchieven` | bool | True |
 | `grampssearch.use_allegroningers` | bool | True |
 | `grampssearch.use_genealogieonline` | bool | True |
+| `grampssearch.validation.block_errors` | bool | True |
+| `grampssearch.validation.warn_warnings` | bool | True |
+| `grampssearch.validation.father_postdeath_years` | int | 1 |
+| `grampssearch.validation.mother_min_age` | int | 12 |
+| `grampssearch.validation.father_min_age` | int | 13 |
+| `grampssearch.validation.mother_max_age` | int | 60 |
+| `grampssearch.validation.father_max_age` | int | 90 |
 
 Helpers (`get_cache_enabled`, `get_cache_ttl_seconds`,
 `get_debug_log_enabled`, `get_enabled_sources`) return the live
@@ -302,17 +333,23 @@ tool window (because `_build_connectors` runs once per open).
    - Get plausible-lifespan window via `_year_window(local)`.
    - Call every `connector.search(given, surname, year_from,
      year_to)` sequentially inside the worker.
-   - Rank with `filter_and_rank`.
+   - Rank with `filter_and_rank`, then drop chronologically
+     impossible candidates via `validate_candidate`.
    - Post `(person, local, ranked, idx, total)` to the main
      thread via `GLib.idle_add(_append_results, …)`.
 4. **Main thread `_append_results`** — adds a parent row for the
    person and up to `TOP_N` child rows for candidates.
 5. **User selects a candidate** — `_on_row_selected` re-runs
    `person_summary`, builds the per-field detail grid with
-   smart default checkbox state.
-6. **User clicks Merge** — `_on_merge` assembles a `selected`
-   dict, calls `db.merge_fields`, updates status label.
-7. **User closes window** — scan thread is cancelled via
+   smart default checkbox state, and `_revalidate` runs against
+   the merge snapshot to populate the banner + per-row icons.
+6. **User toggles a checkbox** — `_revalidate` re-runs; banner,
+   icons, and Merge button sensitivity update live.
+7. **User clicks Merge** — `_on_merge` assembles a `selected`
+   dict, runs a final defensive `validate_merge`, gates on
+   `block_errors` / `warn_warnings` prefs, then calls
+   `db.merge_fields` and updates the status label.
+8. **User closes window** — scan thread is cancelled via
    `_cancel` event; `SearchBox` is destroyed.
 
 ## Logging
