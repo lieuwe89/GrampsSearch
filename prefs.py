@@ -26,6 +26,14 @@ grampsconfig.register("grampssearch.use_openarchieven",   True)
 grampsconfig.register("grampssearch.use_allegroningers",  True)
 grampsconfig.register("grampssearch.use_genealogieonline", True)
 
+grampsconfig.register("grampssearch.validation.block_errors",            True)
+grampsconfig.register("grampssearch.validation.warn_warnings",           True)
+grampsconfig.register("grampssearch.validation.father_postdeath_years",  1)
+grampsconfig.register("grampssearch.validation.mother_min_age",          12)
+grampsconfig.register("grampssearch.validation.father_min_age",          13)
+grampsconfig.register("grampssearch.validation.mother_max_age",          60)
+grampsconfig.register("grampssearch.validation.father_max_age",          90)
+
 
 # Source identifiers used across the codebase (connector.source_name).
 SOURCE_OPENARCH      = "openarchieven"
@@ -59,6 +67,30 @@ def get_enabled_sources() -> set:
     if bool(grampsconfig.get("grampssearch.use_genealogieonline")):
         out.add(SOURCE_GENEALOGIEONLINE)
     return out
+
+
+def get_validation_thresholds() -> dict:
+    """Threshold dict shaped for validation.run_rules / GrampsClean engine."""
+    return {
+        "father_postdeath_years": int(grampsconfig.get(
+            "grampssearch.validation.father_postdeath_years")),
+        "mother_min_age": int(grampsconfig.get(
+            "grampssearch.validation.mother_min_age")),
+        "father_min_age": int(grampsconfig.get(
+            "grampssearch.validation.father_min_age")),
+        "mother_max_age": int(grampsconfig.get(
+            "grampssearch.validation.mother_max_age")),
+        "father_max_age": int(grampsconfig.get(
+            "grampssearch.validation.father_max_age")),
+    }
+
+
+def get_validation_behavior() -> tuple:
+    """Return (block_errors, warn_warnings) booleans."""
+    return (
+        bool(grampsconfig.get("grampssearch.validation.block_errors")),
+        bool(grampsconfig.get("grampssearch.validation.warn_warnings")),
+    )
 
 
 # ---------------------------------------------------------------------------
