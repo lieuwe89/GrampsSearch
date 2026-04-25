@@ -100,6 +100,47 @@ class OverlapsTests(unittest.TestCase):
 
 
 from validation import run_rules, run_rules_subset
+from api.base import ExternalPerson
+from validation import (
+    _synthesize_snapshot_candidate,
+    validate_candidate,
+)
+
+
+def _ext(given="X", surname="Y", birth_date="", death_date="",
+         father_given="", father_surname="", father_birth="", father_death="",
+         mother_given="", mother_surname="", mother_birth="", mother_death=""):
+    return ExternalPerson(
+        source="test",
+        source_id="1",
+        given=given,
+        surname=surname,
+        birth_date=birth_date,
+        death_date=death_date,
+        father_given=father_given,
+        father_surname=father_surname,
+        father_birth=father_birth,
+        father_death=father_death,
+        mother_given=mother_given,
+        mother_surname=mother_surname,
+        mother_birth=mother_birth,
+        mother_death=mother_death,
+    )
+
+
+def _local(birth=None, death=None, father=None, mother=None,
+           spouses=None, children=None):
+    return {
+        "given": "Local",
+        "surname": "Person",
+        "gramps_id": "I001",
+        "birth": {"date": (birth, 0, 0)} if birth else None,
+        "death": {"date": (death, 0, 0)} if death else None,
+        "father": father,
+        "mother": mother,
+        "spouses": spouses or [],
+        "children": children or [],
+    }
 
 
 def _person(birth=None, death=None, **kw):
@@ -159,6 +200,43 @@ class RunRulesTests(unittest.TestCase):
         self.assertEqual(findings, [])
         findings = run_rules_subset(snap, {}, {"R01"})
         self.assertEqual([f["rule_id"] for f in findings], ["R01"])
+
+
+class ValidateCandidateTests(unittest.TestCase):
+    def test_self_chronology(self):
+        local = _local()
+        cand = _ext(birth_date="1900", death_date="1850")
+        ids = {f["rule_id"] for f in validate_candidate(local, cand, {})}
+        self.assertIn("R01", ids)
+
+    def test_local_birth_vs_cand_death(self):
+        local = _local(birth=1900)
+        cand = _ext(death_date="1850")
+        ids = {f["rule_id"] for f in validate_candidate(local, cand, {})}
+        self.assertIn("R01", ids)
+
+    def test_father_postdeath(self):
+        local = _local(
+            father={"given": "F", "surname": "Y", "death_year": 1840},
+        )
+        cand = _ext(birth_date="1850")
+        ids = {f["rule_id"] for f in validate_candidate(local, cand, {})}
+        self.assertIn("R08", ids)
+
+    def test_excludes_warnings(self):
+        # local mother born 1830, cand subject birth 1840 → R10 Warning
+        local = _local(
+            mother={"given": "M", "surname": "Y", "birth_year": 1830},
+        )
+        cand = _ext(birth_date="1840")
+        ids = {f["rule_id"] for f in validate_candidate(local, cand, {})}
+        # R10 is a Warning and must NOT be in the candidate-stage findings
+        self.assertNotIn("R10", ids)
+
+    def test_passes_clean(self):
+        local = _local(birth=1850)
+        cand = _ext(birth_date="1850", death_date="1920")
+        self.assertEqual(validate_candidate(local, cand, {}), [])
 
 
 if __name__ == "__main__":

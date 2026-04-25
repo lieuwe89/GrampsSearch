@@ -5,8 +5,7 @@ is a vendored copy of GrampsClean v0.4 `tab_impossibilities.py` — keep in
 step. Source path:
   /Users/lieuwejongsma/GRAMPS plugin/tab_impossibilities.py
 
-Two public entry points will be added in Tasks 4-5 of the implementation
-plan:
+Two public entry points (one per stage):
   validate_candidate(local, cand, thresholds)
       Called by the scan worker after `filter_and_rank`. Drops candidates
       whose subject+cand fusion is chronologically impossible.
@@ -212,3 +211,139 @@ def run_rules(snapshot, thresholds):
 def run_rules_subset(snapshot, thresholds, rule_ids):
     """Run rules and return only findings whose rule_id is in `rule_ids`."""
     return [f for f in run_rules(snapshot, thresholds) if f["rule_id"] in rule_ids]
+
+
+_CAND_RULES = {"R01", "R07", "R08", "R09"}
+
+
+def _date_tuple_from_year(year):
+    """Convert a year (int / int-string) to a date tuple `(year, 0, 0)`, or None."""
+    return (int(year), 0, 0) if year else None
+
+
+def _local_year(field, key):
+    """Pull a year from a local relative-summary dict.
+
+    Tolerates both the legacy shape (no birth_year/death_year) and the
+    Task 6 shape that adds them. Falls back to None on absence.
+    """
+    if not field:
+        return None
+    y = field.get(key)
+    if isinstance(y, int):
+        return y
+    if isinstance(y, str) and y.strip():
+        try:
+            return int(y.strip())
+        except ValueError:
+            return _extract_year(y)
+    return None
+
+
+def _person_from_local(local):
+    """Snapshot person dict for the subject, built from db.person_summary output."""
+    birth = (local.get("birth") or {}).get("date")
+    death = (local.get("death") or {}).get("date")
+    return {
+        "name": f"{local.get('given','')} {local.get('surname','')}".strip(),
+        "gramps_id": local.get("gramps_id", ""),
+        "birth": birth if birth else None,
+        "death": death if death else None,
+        "burial": None,
+        "birth_count": 1 if birth else 0,
+        "death_count": 1 if death else 0,
+        "life_event_dates": [],
+        "parent_family_handles": [],
+        "child_family_handles": [],
+    }
+
+
+def _person_from_relative(rel, role):
+    """Snapshot person dict for an already-known relative (parent, spouse, child).
+
+    `rel` is the `_person_name_summary` shape: `{given, surname, birth_year?, death_year?}`.
+    """
+    if not rel:
+        return None
+    return {
+        "name": f"{rel.get('given','')} {rel.get('surname','')}".strip() or role,
+        "gramps_id": "",
+        "birth": _date_tuple_from_year(_local_year(rel, "birth_year")),
+        "death": _date_tuple_from_year(_local_year(rel, "death_year")),
+        "burial": None,
+        "birth_count": 0,
+        "death_count": 0,
+        "life_event_dates": [],
+        "parent_family_handles": [],
+        "child_family_handles": [],
+    }
+
+
+def _synthesize_snapshot_candidate(local, cand):
+    """Build a single-person snapshot fusing local + cand for R01/R07-R09."""
+    subject = _person_from_local(local)
+    cand_birth = _date_tuple_from_year(_extract_year(cand.birth_date))
+    cand_death = _date_tuple_from_year(_extract_year(cand.death_date))
+    if cand_birth and not subject["birth"]:
+        subject["birth"] = cand_birth
+        subject["birth_count"] = 1
+    if cand_death and not subject["death"]:
+        subject["death"] = cand_death
+        subject["death_count"] = 1
+
+    persons = {"local": subject}
+    families = {}
+
+    father = _person_from_relative(local.get("father"), "father")
+    mother = _person_from_relative(local.get("mother"), "mother")
+
+    if father or mother:
+        if father:
+            persons["local_father"] = father
+            father["parent_family_handles"].append("local_parents")
+        if mother:
+            persons["local_mother"] = mother
+            mother["parent_family_handles"].append("local_parents")
+        subject["child_family_handles"].append("local_parents")
+        families["local_parents"] = {
+            "gramps_id": "",
+            "father_handle": "local_father" if father else None,
+            "mother_handle": "local_mother" if mother else None,
+            "child_handles": ["local"],
+            "marriage": None,
+            "divorce": None,
+        }
+
+    return {"persons": persons, "families": families}
+
+
+def validate_candidate(local, cand, thresholds):
+    """Run candidate-stage rules; return list of findings (Errors only)."""
+    snapshot = _synthesize_snapshot_candidate(local, cand)
+    findings = run_rules_subset(snapshot, thresholds, _CAND_RULES)
+    for f in findings:
+        f["field"] = _handle_to_field(f["person_handle"], f["rule_id"], snapshot)
+    return findings
+
+
+def _handle_to_field(handle, rule_id, snapshot):
+    """Map a synthetic handle to the UI row that should display the icon.
+
+    Heuristic: imported (`new_*`) handles win over `local_*`; "local" itself
+    falls back to "death" for R01 (the imported death is the usual cause)
+    and "birth" otherwise.
+    """
+    if handle is None:
+        return None
+    if handle == "local":
+        return "death" if rule_id == "R01" else "birth"
+    if handle.endswith("_father"):
+        return "father"
+    if handle.endswith("_mother"):
+        return "mother"
+    if handle.startswith("new_spouse") or handle.startswith("local_spouse"):
+        return "spouse"
+    if "child_" in handle:
+        idx = handle.rsplit("_", 1)[-1]
+        return f"child:{idx}" if idx.isdigit() else "child:0"
+    return None
