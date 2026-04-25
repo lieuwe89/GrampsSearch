@@ -1,6 +1,12 @@
 """GrampsSearch — pre-merge genealogical impossibility validation.
 
-Two entry points:
+The rule engine (`_before`, `_overlaps`, `run_rules`, `run_rules_subset`)
+is a vendored copy of GrampsClean v0.4 `tab_impossibilities.py` — keep in
+step. Source path:
+  /Users/lieuwejongsma/GRAMPS plugin/tab_impossibilities.py
+
+Two public entry points will be added in Tasks 4-5 of the implementation
+plan:
   validate_candidate(local, cand, thresholds)
       Called by the scan worker after `filter_and_rank`. Drops candidates
       whose subject+cand fusion is chronologically impossible.
@@ -8,12 +14,9 @@ Two entry points:
       Called by the merge dialog (live, on toggle) and once more
       defensively before commit.
 
-The rule engine (_before, _overlaps, run_rules) is a vendored copy of
-GrampsClean v0.4 tab_impossibilities.py — keep in step. Source path:
-  /Users/lieuwejongsma/GRAMPS plugin/tab_impossibilities.py
-The shared shape is a {"persons": {...}, "families": {...}} snapshot of
-plain Python types. Synthesizers below build that snapshot from
-GrampsSearch's own per-person summary + ExternalPerson candidate.
+Both entry points build a `{"persons": {...}, "families": {...}}` snapshot
+of plain Python types in the shape `run_rules` expects, then post-process
+findings with a `field` key for the UI mapping layer.
 """
 
 # Synced from GrampsClean v0.4 tab_impossibilities.py — keep in step.
@@ -68,3 +71,144 @@ def _overlaps(f1, f2):
         return False
 
     return True
+
+
+def run_rules(snapshot, thresholds):
+    """Run all 15 impossibility rules against the snapshot.
+
+    Vendored verbatim from GrampsClean v0.4 tab_impossibilities.run_rules.
+    Pure Python — no DB access. Returns a list of finding dicts.
+    """
+    persons = snapshot["persons"]
+    families = snapshot["families"]
+    findings = []
+
+    def add(person_handle, family_handle, rule_id, rule_name, severity, detail):
+        findings.append({
+            "person_handle": person_handle,
+            "family_handle": family_handle,
+            "rule_id": rule_id,
+            "rule_name": rule_name,
+            "severity": severity,
+            "detail": detail,
+        })
+
+    for handle, p in persons.items():
+        birth = p["birth"]
+        death = p["death"]
+        burial = p["burial"]
+
+        if death and birth and _before(death, birth):
+            add(handle, None, "R01", "Death before birth", "Error",
+                f"Death {death[0]} before birth {birth[0]}")
+
+        if burial and death and _before(burial, death):
+            add(handle, None, "R02", "Burial before death", "Error",
+                f"Burial {burial[0]} before death {death[0]}")
+
+        if p["birth_count"] > 1:
+            add(handle, None, "R03", "Duplicate birth events", "Error",
+                f"{p['birth_count']} birth events recorded")
+
+        if p["death_count"] > 1:
+            add(handle, None, "R04", "Duplicate death events", "Error",
+                f"{p['death_count']} death events recorded")
+
+        if birth:
+            early = [d for d in p["life_event_dates"] if _before(d, birth)]
+            if early:
+                add(handle, None, "R05", "Event date before birth", "Warning",
+                    f"{len(early)} event(s) predate birth {birth[0]}")
+
+        if death:
+            late = [d for d in p["life_event_dates"] if _before(death, d)]
+            if late:
+                add(handle, None, "R06", "Event date after death", "Warning",
+                    f"{len(late)} event(s) postdate death {death[0]}")
+
+    for fam_handle, fam in families.items():
+        father = persons.get(fam["father_handle"]) if fam["father_handle"] else None
+        mother = persons.get(fam["mother_handle"]) if fam["mother_handle"] else None
+        marriage = fam["marriage"]
+
+        for child_handle in fam["child_handles"]:
+            child = persons.get(child_handle)
+            if child is None:
+                continue
+            child_birth = child["birth"]
+            child_year = child_birth[0] if child_birth else None
+
+            for plabel, parent in (("father", father), ("mother", mother)):
+                if parent and child_birth and parent["birth"]:
+                    if _before(child_birth, parent["birth"]):
+                        add(child_handle, fam_handle,
+                            "R07", "Child born before parent", "Error",
+                            f"Child born {child_birth[0]}, {plabel} born {parent['birth'][0]}")
+
+            if father and child_year and father["death"]:
+                father_death_year = father["death"][0]
+                limit = thresholds.get("father_postdeath_years", 1)
+                if child_year > father_death_year + limit:
+                    add(child_handle, fam_handle,
+                        "R08", "Child born after father's death", "Error",
+                        f"Child born {child_year}, father died {father_death_year}")
+
+            if mother and child_birth and mother["death"]:
+                if _before(mother["death"], child_birth):
+                    add(child_handle, fam_handle,
+                        "R09", "Child born after mother's death", "Error",
+                        f"Child born {child_birth[0]}, mother died {mother['death'][0]}")
+
+            if child_year:
+                for plabel, parent, min_key, default_min in (
+                    ("Mother", mother, "mother_min_age", 12),
+                    ("Father", father, "father_min_age", 13),
+                ):
+                    if parent and parent["birth"]:
+                        age = child_year - parent["birth"][0]
+                        if age < thresholds.get(min_key, default_min):
+                            add(child_handle, fam_handle,
+                                "R10", "Parent too young at child's birth", "Warning",
+                                f"{plabel} ~{age} yrs old at child's birth {child_year}")
+
+            if child_year:
+                for plabel, parent, max_key, default_max in (
+                    ("Mother", mother, "mother_max_age", 60),
+                    ("Father", father, "father_max_age", 90),
+                ):
+                    if parent and parent["birth"]:
+                        age = child_year - parent["birth"][0]
+                        if age > thresholds.get(max_key, default_max):
+                            add(child_handle, fam_handle,
+                                "R11", "Parent implausibly old at child's birth", "Warning",
+                                f"{plabel} ~{age} yrs old at child's birth {child_year}")
+
+        if marriage:
+            for plabel, parent, phd in (
+                ("father", father, fam["father_handle"]),
+                ("mother", mother, fam["mother_handle"]),
+            ):
+                if parent and parent["birth"] and _before(marriage, parent["birth"]):
+                    add(phd, fam_handle,
+                        "R12", "Marriage before birth of spouse", "Error",
+                        f"Marriage {marriage[0]} before {plabel} born {parent['birth'][0]}")
+
+        if marriage:
+            for plabel, parent, phd in (
+                ("father", father, fam["father_handle"]),
+                ("mother", mother, fam["mother_handle"]),
+            ):
+                if parent and parent["death"] and _before(parent["death"], marriage):
+                    add(phd, fam_handle,
+                        "R13", "Marriage after death of spouse", "Error",
+                        f"Marriage {marriage[0]} after {plabel} died {parent['death'][0]}")
+
+    findings.sort(
+        key=lambda f: (f["rule_id"], persons.get(f["person_handle"], {}).get("name", ""))
+    )
+    return findings
+
+
+def run_rules_subset(snapshot, thresholds, rule_ids):
+    """Run rules and return only findings whose rule_id is in `rule_ids`."""
+    return [f for f in run_rules(snapshot, thresholds) if f["rule_id"] in rule_ids]

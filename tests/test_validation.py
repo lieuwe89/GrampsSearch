@@ -99,5 +99,67 @@ class OverlapsTests(unittest.TestCase):
         self.assertFalse(_overlaps(f1, f2))
 
 
+from validation import run_rules, run_rules_subset
+
+
+def _person(birth=None, death=None, **kw):
+    base = {
+        "name": "X",
+        "gramps_id": "",
+        "birth": birth,
+        "death": death,
+        "burial": None,
+        "birth_count": 1 if birth else 0,
+        "death_count": 1 if death else 0,
+        "life_event_dates": [],
+        "parent_family_handles": [],
+        "child_family_handles": [],
+    }
+    base.update(kw)
+    return base
+
+
+def _family(father=None, mother=None, children=(), marriage=None, divorce=None, gid=""):
+    return {
+        "gramps_id": gid,
+        "father_handle": father,
+        "mother_handle": mother,
+        "child_handles": list(children),
+        "marriage": marriage,
+        "divorce": divorce,
+    }
+
+
+class RunRulesTests(unittest.TestCase):
+    def test_r01_death_before_birth(self):
+        snap = {
+            "persons": {"p1": _person(birth=(1900, 0, 0), death=(1850, 0, 0))},
+            "families": {},
+        }
+        ids = {f["rule_id"] for f in run_rules(snap, {})}
+        self.assertIn("R01", ids)
+
+    def test_r07_child_before_parent(self):
+        snap = {
+            "persons": {
+                "child": _person(birth=(1820, 0, 0), child_family_handles=["f"]),
+                "father": _person(birth=(1830, 0, 0), parent_family_handles=["f"]),
+            },
+            "families": {"f": _family(father="father", children=["child"])},
+        }
+        ids = {f["rule_id"] for f in run_rules(snap, {})}
+        self.assertIn("R07", ids)
+
+    def test_subset_filter(self):
+        snap = {
+            "persons": {"p1": _person(birth=(1900, 0, 0), death=(1850, 0, 0))},
+            "families": {},
+        }
+        findings = run_rules_subset(snap, {}, {"R07"})
+        self.assertEqual(findings, [])
+        findings = run_rules_subset(snap, {}, {"R01"})
+        self.assertEqual([f["rule_id"] for f in findings], ["R01"])
+
+
 if __name__ == "__main__":
     unittest.main()
