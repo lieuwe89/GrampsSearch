@@ -811,12 +811,12 @@ class SearchBox(Gtk.Box):
         for role in ("father", "mother", "spouse"):
             entry = self._family_checks.get(role)
             if entry:
-                chk, data = entry
-                if chk.get_active():
+                cb, data = entry
+                if cb.get_active():
                     family_sel[role] = data
         ticked_children = [
-            data for (chk, data) in self._family_checks.get("children", [])
-            if chk.get_active()
+            data for (cb, data) in self._family_checks.get("children", [])
+            if cb.get_active()
         ]
         if ticked_children:
             family_sel["children"] = ticked_children
@@ -832,6 +832,45 @@ class SearchBox(Gtk.Box):
         if not selected["birth"] and not selected["death"] and not selected["family"]:
             self.status.set_text(_("Nothing ticked to merge."))
             return
+
+        thresholds = prefs.get_validation_thresholds()
+        block_errors, warn_warnings = prefs.get_validation_behavior()
+        try:
+            findings = validate_merge(
+                self._current_local, selected, self._current_local, thresholds
+            )
+        except Exception as e:
+            _log(f"  pre-merge validate_merge error: {e}")
+            findings = []
+        errors = [f for f in findings if f["severity"] == "Error"]
+        warnings = [f for f in findings if f["severity"] == "Warning"]
+
+        if errors and block_errors:
+            self.status.set_text(
+                _("Merge blocked — %d error(s). Untick the offending field(s).")
+                % len(errors)
+            )
+            return
+
+        if warnings and warn_warnings:
+            msg = "\n".join(f"• {f['rule_name']}: {f['detail']}" for f in warnings)
+            dlg = Gtk.MessageDialog(
+                transient_for=(self.get_toplevel()
+                               if isinstance(self.get_toplevel(), Gtk.Window) else None),
+                modal=True,
+                message_type=Gtk.MessageType.WARNING,
+                buttons=Gtk.ButtonsType.NONE,
+                text=_("Merge with %d warning(s)?") % len(warnings),
+                secondary_text=msg,
+            )
+            dlg.add_button(_("Cancel"), Gtk.ResponseType.CANCEL)
+            dlg.add_button(_("Merge anyway"), Gtk.ResponseType.OK)
+            resp = dlg.run()
+            dlg.destroy()
+            if resp != Gtk.ResponseType.OK:
+                self.status.set_text(_("Merge cancelled."))
+                return
+
         try:
             self.db.merge_fields(
                 self._current_person,
