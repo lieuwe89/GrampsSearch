@@ -239,5 +239,104 @@ class ValidateCandidateTests(unittest.TestCase):
         self.assertEqual(validate_candidate(local, cand, {}), [])
 
 
+from validation import (
+    _synthesize_snapshot_merge,
+    validate_merge,
+)
+
+
+class ValidateMergeTests(unittest.TestCase):
+    def test_imported_father_death_vs_subject_birth(self):
+        local = _local(birth=1850)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "father": {"given": "F", "surname": "Y", "death": "1820"},
+            },
+        }
+        ids = {f["rule_id"] for f in validate_merge(local, selected, local, {})}
+        self.assertIn("R08", ids)
+
+    def test_imported_spouse_marriage_before_birth(self):
+        # Marriage 1855, spouse born 1860 → R12 (marriage before birth of spouse).
+        local = _local(birth=1830)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "spouse": {
+                    "given": "S", "surname": "Y", "birth": "1860",
+                    "marriage_date": "1855",
+                },
+            },
+        }
+        ids = {f["rule_id"] for f in validate_merge(local, selected, local, {})}
+        self.assertIn("R12", ids)
+
+    def test_imported_child_after_subject_death(self):
+        local = _local(birth=1800, death=1830)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "children": [{"given": "C", "surname": "Y", "birth": "1840"}],
+            },
+        }
+        ids = {f["rule_id"] for f in validate_merge(local, selected, local, {})}
+        # Subject is the only known parent; mother-after-death fires if subject
+        # is female, father-after-death otherwise. Either R08 or R09 acceptable.
+        self.assertTrue("R08" in ids or "R09" in ids)
+
+    def test_field_key_set(self):
+        local = _local(birth=1850)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "father": {"given": "F", "surname": "Y", "death": "1820"},
+            },
+        }
+        findings = validate_merge(local, selected, local, {})
+        self.assertTrue(findings)
+        self.assertIn(findings[0].get("field"),
+                      ("father", "birth", "child:0", None))
+
+    def test_thresholds_override_default(self):
+        # mother born 1830, child born 1905 → mother is 75 at child's birth.
+        # Default mother_max_age=60 → would warn (R11). With override=80,
+        # no R11 warning.
+        local = _local(birth=1905)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "mother": {"given": "M", "surname": "Y", "birth": "1830"},
+            },
+        }
+        ids = {f["rule_id"]
+               for f in validate_merge(local, selected, local, {"mother_max_age": 80})}
+        self.assertNotIn("R11", ids)
+
+    def test_finding_field_mapping(self):
+        # Trigger R08 via imported father → finding.field should be one of the
+        # documented values.
+        local = _local(birth=1850)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "father": {"given": "F", "surname": "Y", "death": "1820"},
+            },
+        }
+        findings = validate_merge(local, selected, local, {})
+        valid_fields = {"birth", "death", "father", "mother", "spouse", None}
+        for f in findings:
+            self.assertTrue(
+                f["field"] in valid_fields or f["field"].startswith("child:"),
+                f"unexpected field={f['field']!r}",
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

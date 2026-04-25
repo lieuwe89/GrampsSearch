@@ -347,3 +347,163 @@ def _handle_to_field(handle, rule_id, snapshot):
         idx = handle.rsplit("_", 1)[-1]
         return f"child:{idx}" if idx.isdigit() else "child:0"
     return None
+
+
+_MERGE_RULES = {"R01", "R02", "R07", "R08", "R09", "R10", "R11", "R12", "R13"}
+
+
+def _person_from_imported(rel, role):
+    """Snapshot person dict from a `selected.family.<role>` import dict.
+
+    `rel` shape: `{given, surname, birth?, death?, marriage_date?, marriage_place?}`
+    where birth/death are date-text strings extracted by the connectors.
+    """
+    return {
+        "name": f"{rel.get('given','')} {rel.get('surname','')}".strip() or role,
+        "gramps_id": "",
+        "birth": _date_tuple_from_year(_extract_year(rel.get("birth"))),
+        "death": _date_tuple_from_year(_extract_year(rel.get("death"))),
+        "burial": None,
+        "birth_count": 0,
+        "death_count": 0,
+        "life_event_dates": [],
+        "parent_family_handles": [],
+        "child_family_handles": [],
+    }
+
+
+def _synthesize_snapshot_merge(local, selected, neighborhood):
+    """Build subject + existing-DB relatives + imported-from-merge relatives."""
+    subject = _person_from_local(local)
+
+    # Imported birth/death override the subject's blank slots
+    sel_birth = (selected.get("birth") or {}).get("date_text") or ""
+    sel_death = (selected.get("death") or {}).get("date_text") or ""
+    sb = _date_tuple_from_year(_extract_year(sel_birth))
+    sd = _date_tuple_from_year(_extract_year(sel_death))
+    if sb and not subject["birth"]:
+        subject["birth"] = sb
+        subject["birth_count"] = 1
+    if sd and not subject["death"]:
+        subject["death"] = sd
+        subject["death_count"] = 1
+
+    persons = {"local": subject}
+    families = {}
+
+    # Existing-DB parents (from neighborhood)
+    nb = neighborhood or local or {}
+    existing_father = _person_from_relative(nb.get("father"), "father")
+    existing_mother = _person_from_relative(nb.get("mother"), "mother")
+
+    family_sel = selected.get("family") or {}
+    new_father = _person_from_imported(family_sel["father"], "father") if family_sel.get("father") else None
+    new_mother = _person_from_imported(family_sel["mother"], "mother") if family_sel.get("mother") else None
+
+    if existing_father or existing_mother or new_father or new_mother:
+        father_h = None
+        mother_h = None
+        if existing_father:
+            persons["local_father"] = existing_father
+            existing_father["parent_family_handles"].append("local_parents")
+            father_h = "local_father"
+        if existing_mother:
+            persons["local_mother"] = existing_mother
+            existing_mother["parent_family_handles"].append("local_parents")
+            mother_h = "local_mother"
+        if new_father and not father_h:
+            persons["new_father"] = new_father
+            new_father["parent_family_handles"].append("local_parents")
+            father_h = "new_father"
+        if new_mother and not mother_h:
+            persons["new_mother"] = new_mother
+            new_mother["parent_family_handles"].append("local_parents")
+            mother_h = "new_mother"
+        subject["child_family_handles"].append("local_parents")
+        families["local_parents"] = {
+            "gramps_id": "",
+            "father_handle": father_h,
+            "mother_handle": mother_h,
+            "child_handles": ["local"],
+            "marriage": None,
+            "divorce": None,
+        }
+
+    # Existing-DB spouses (read-only — no imports)
+    for i, sp in enumerate(nb.get("spouses") or []):
+        sph = f"local_spouse_{i}"
+        persons[sph] = _person_from_relative(sp, "spouse")
+
+    # New spouse (imported) + marriage family
+    new_spouse = None
+    new_marriage_handle = None
+    if family_sel.get("spouse"):
+        sp_data = family_sel["spouse"]
+        new_spouse = _person_from_imported(sp_data, "spouse")
+        persons["new_spouse"] = new_spouse
+        marriage_year = _extract_year(sp_data.get("marriage_date", ""))
+        new_marriage_handle = "new_marriage"
+        new_spouse["parent_family_handles"].append(new_marriage_handle)
+        subject["parent_family_handles"].append(new_marriage_handle)
+        families[new_marriage_handle] = {
+            "gramps_id": "",
+            "father_handle": "local",
+            "mother_handle": "new_spouse",
+            "child_handles": [],
+            "marriage": _date_tuple_from_year(marriage_year),
+            "divorce": None,
+        }
+
+    # Existing-DB children (read-only) — hung off "local_marriage" solo-parent
+    existing_children = list(nb.get("children") or [])
+    if existing_children:
+        host = "local_marriage"
+        if host not in families:
+            families[host] = {
+                "gramps_id": "",
+                "father_handle": "local",
+                "mother_handle": None,
+                "child_handles": [],
+                "marriage": None,
+                "divorce": None,
+            }
+            subject["parent_family_handles"].append(host)
+        for i, child in enumerate(existing_children):
+            ch = f"local_child_{i}"
+            persons[ch] = _person_from_relative(
+                {"given": child.get("given", ""),
+                 "surname": child.get("surname", ""),
+                 "birth_year": _extract_year(child.get("birth", ""))},
+                "child",
+            )
+            persons[ch]["child_family_handles"].append(host)
+            families[host]["child_handles"].append(ch)
+
+    # Imported children
+    for i, child in enumerate(family_sel.get("children") or []):
+        ch = f"new_child_{i}"
+        persons[ch] = _person_from_imported(child, "child")
+        host = new_marriage_handle or "local_marriage"
+        if host not in families:
+            families[host] = {
+                "gramps_id": "",
+                "father_handle": "local",
+                "mother_handle": None,
+                "child_handles": [],
+                "marriage": None,
+                "divorce": None,
+            }
+            subject["parent_family_handles"].append(host)
+        persons[ch]["child_family_handles"].append(host)
+        families[host]["child_handles"].append(ch)
+
+    return {"persons": persons, "families": families}
+
+
+def validate_merge(local, selected, neighborhood, thresholds):
+    """Run merge-stage rules; return list of findings (Errors + Warnings)."""
+    snapshot = _synthesize_snapshot_merge(local, selected, neighborhood)
+    findings = run_rules_subset(snapshot, thresholds, _MERGE_RULES)
+    for f in findings:
+        f["field"] = _handle_to_field(f["person_handle"], f["rule_id"], snapshot)
+    return findings
