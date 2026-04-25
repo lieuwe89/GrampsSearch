@@ -3,7 +3,8 @@
 Config keys are registered at module import time. Sibling modules that
 need a setting call the `get_*` helpers after importing this module.
 
-Keys cover: cache (enabled + TTL), debug log toggle, per-source on/off.
+Keys cover: cache (enabled + TTL), debug log toggle, per-source on/off,
+validation thresholds and severity gating.
 GenealogieOnline is a public JSON endpoint — no creds needed.
 """
 
@@ -170,6 +171,51 @@ class PreferencesDialog(Gtk.Dialog):
         src_grid.attach(self._chk_gonline,  0, 2, 2, 1)
         main.pack_start(src_grid, False, False, 0)
 
+        main.pack_start(Gtk.Separator(), False, False, 4)
+
+        # --- Validation ---
+        v_expander = Gtk.Expander(label="Validation")
+        v_expander.set_expanded(False)
+        v_grid = self._make_grid()
+        v_grid.set_margin_top(4)
+
+        self._chk_block = Gtk.CheckButton(label="Block merge on Errors")
+        self._chk_block.set_active(
+            bool(grampsconfig.get("grampssearch.validation.block_errors"))
+        )
+        v_grid.attach(self._chk_block, 0, 0, 2, 1)
+
+        self._chk_warn = Gtk.CheckButton(label="Confirm before merge on Warnings")
+        self._chk_warn.set_active(
+            bool(grampsconfig.get("grampssearch.validation.warn_warnings"))
+        )
+        v_grid.attach(self._chk_warn, 0, 1, 2, 1)
+
+        self._v_spins = {}
+        v_rows = [
+            ("Father post-death birth window (years):",
+             "grampssearch.validation.father_postdeath_years", 0, 5),
+            ("Mother minimum age at birth:",
+             "grampssearch.validation.mother_min_age", 8, 20),
+            ("Father minimum age at birth:",
+             "grampssearch.validation.father_min_age", 8, 20),
+            ("Mother maximum age at birth:",
+             "grampssearch.validation.mother_max_age", 35, 80),
+            ("Father maximum age at birth:",
+             "grampssearch.validation.father_max_age", 50, 120),
+        ]
+        for r, (lbl_text, key, lo, hi) in enumerate(v_rows, start=2):
+            lbl = Gtk.Label(label=lbl_text)
+            lbl.set_halign(Gtk.Align.END)
+            spin = Gtk.SpinButton.new_with_range(lo, hi, 1)
+            spin.set_value(int(grampsconfig.get(key)))
+            v_grid.attach(lbl,  0, r, 1, 1)
+            v_grid.attach(spin, 1, r, 1, 1)
+            self._v_spins[key] = spin
+
+        v_expander.add(v_grid)
+        main.pack_start(v_expander, False, False, 0)
+
         self.show_all()
 
     # ------------------------------------------------------------------
@@ -211,3 +257,10 @@ class PreferencesDialog(Gtk.Dialog):
                          bool(self._chk_allegron.get_active()))
         grampsconfig.set("grampssearch.use_genealogieonline",
                          bool(self._chk_gonline.get_active()))
+
+        grampsconfig.set("grampssearch.validation.block_errors",
+                         bool(self._chk_block.get_active()))
+        grampsconfig.set("grampssearch.validation.warn_warnings",
+                         bool(self._chk_warn.get_active()))
+        for key, spin in self._v_spins.items():
+            grampsconfig.set(key, int(spin.get_value()))
