@@ -4,6 +4,7 @@ __pycache__/
 .DS_Store
 CLAUDE.md
 .paul/
+.worktrees/
 grampssearch-*.zip
 
 # Runtime artefacts (debug log + SQLite cache live outside the repo —
