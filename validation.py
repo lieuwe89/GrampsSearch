@@ -244,6 +244,12 @@ def _person_from_local(local):
     """Snapshot person dict for the subject, built from db.person_summary output."""
     birth = (local.get("birth") or {}).get("date")
     death = (local.get("death") or {}).get("date")
+    # An event with only a place yields a (0, 0, 0) tuple. Treat as no date so
+    # the rule engine doesn't compare against year zero.
+    if birth and not birth[0]:
+        birth = None
+    if death and not death[0]:
+        death = None
     return {
         "name": f"{local.get('given','')} {local.get('surname','')}".strip(),
         "gramps_id": local.get("gramps_id", ""),

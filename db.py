@@ -171,8 +171,12 @@ class GrampsDb:
         if not event:
             return None
         d = event.get_date_object()
+        ymd = d.get_ymd() if d and not d.is_empty() else None
+        # An event with only a place (no year) yields (0, 0, 0); treat as no date.
+        if ymd and not ymd[0]:
+            ymd = None
         return {
-            "date": d.get_ymd() if d and not d.is_empty() else None,
+            "date": ymd,
             "date_text": d.get_text() if d else "",
             "place": self._place_name(event.get_place_handle()),
         }

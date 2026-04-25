@@ -338,5 +338,48 @@ class ValidateMergeTests(unittest.TestCase):
             )
 
 
+class PlaceOnlyDateTests(unittest.TestCase):
+    """Regression: GRAMPS events with only a place set yield (0, 0, 0). The
+    validator must treat that as no date, not as year zero."""
+
+    def _local_with_place_only_dates(self, birth_year=None, death_year=None):
+        # Mirror what db._event_summary used to return for place-only events:
+        # date=(0, 0, 0) instead of None. Both shapes must be handled.
+        local = {
+            "given": "Local",
+            "surname": "Person",
+            "gramps_id": "I001",
+            "birth": {"date": (birth_year, 0, 0) if birth_year else (0, 0, 0)},
+            "death": {"date": (death_year, 0, 0) if death_year else (0, 0, 0)},
+            "father": None,
+            "mother": None,
+            "spouses": [],
+            "children": [],
+        }
+        return local
+
+    def test_zero_year_local_birth_and_death_no_r01(self):
+        # Both local birth and death are place-only → no R01 should fire.
+        local = self._local_with_place_only_dates()
+        cand = _ext(birth_date="1657", death_date="1700")
+        ids = {f["rule_id"] for f in validate_candidate(local, cand, {})}
+        self.assertNotIn("R01", ids)
+
+    def test_zero_year_subject_death_does_not_trigger_child_after_death(self):
+        # Subject birth=1657, death=(0,0,0) (place only). Imported child
+        # born 1689 → R09 must NOT fire because death is unknown.
+        local = self._local_with_place_only_dates(birth_year=1657)
+        selected = {
+            "birth": None,
+            "death": None,
+            "family": {
+                "children": [{"given": "C", "surname": "Y", "birth": "1689"}],
+            },
+        }
+        ids = {f["rule_id"] for f in validate_merge(local, selected, local, {})}
+        self.assertNotIn("R09", ids)
+        self.assertNotIn("R08", ids)
+
+
 if __name__ == "__main__":
     unittest.main()
