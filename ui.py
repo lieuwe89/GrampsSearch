@@ -20,6 +20,7 @@ from gramps.gen.const import GRAMPS_LOCALE as glocale
 from matcher import score_candidate
 from api.cache import clear_cache
 import prefs
+from validation import validate_candidate, validate_merge
 
 _ = glocale.translation.gettext
 
@@ -266,8 +267,33 @@ class SearchBox(Gtk.Box):
                     f"-> '{c.given}' '{c.surname}'"
                 )
 
-            ranked = self.matcher_fn(local, all_candidates)[:TOP_N]
-            _log(f"  kept (>= threshold): {len(ranked)}")
+            ranked_full = self.matcher_fn(local, all_candidates)
+            thresholds = prefs.get_validation_thresholds()
+            kept = []
+            dropped = 0
+            for score, cand in ranked_full:
+                try:
+                    findings = validate_candidate(local, cand, thresholds)
+                except Exception as e:
+                    _log(f"  validate_candidate error ({cand.source}): {e}")
+                    findings = []
+                has_error = any(f["severity"] == "Error" for f in findings)
+                if has_error:
+                    dropped += 1
+                    _log(
+                        f"  dropped cand '{cand.given} {cand.surname}' "
+                        f"({cand.source}): "
+                        f"{', '.join(f['rule_id'] for f in findings if f['severity']=='Error')}"
+                    )
+                    continue
+                kept.append((score, cand))
+                if len(kept) >= TOP_N:
+                    break
+            ranked = kept
+            if dropped:
+                _log(f"  [validate] dropped {dropped} candidate(s) for "
+                     f"'{local.get('given','')}' '{local.get('surname','')}'")
+            _log(f"  kept (>= threshold, post-validate): {len(ranked)}")
             GLib.idle_add(self._append_results, person, local, ranked, idx, total)
 
         GLib.idle_add(self._on_scan_done, total, total, False)
