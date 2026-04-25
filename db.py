@@ -146,7 +146,23 @@ class GrampsDb:
         return {
             "given": (name.get_first_name() or "").strip() if name else "",
             "surname": (name.get_surname() or "").strip() if name else "",
+            "birth_year": self._event_year(p.get_birth_ref()),
+            "death_year": self._event_year(p.get_death_ref()),
         }
+
+    def _event_year(self, ref):
+        if ref is None:
+            return None
+        ev = self.db.get_event_from_handle(ref.ref)
+        if ev is None:
+            return None
+        d = ev.get_date_object()
+        if d is None or d.is_empty():
+            return None
+        ymd = d.get_ymd()
+        if ymd and ymd[0]:
+            return int(ymd[0])
+        return None
 
     def _event_summary(self, ref):
         if ref is None:
