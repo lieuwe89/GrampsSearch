@@ -153,6 +153,14 @@ class SearchBox(Gtk.Box):
         self.detail_grid.set_margin_end(8)
         self.detail_grid.set_margin_top(4)
         self.detail_grid.set_margin_bottom(4)
+        self._validation_banner = Gtk.Label(xalign=0)
+        self._validation_banner.set_use_markup(True)
+        self._validation_banner.set_line_wrap(True)
+        self._validation_banner.set_margin_start(8)
+        self._validation_banner.set_margin_end(8)
+        self._validation_banner.set_no_show_all(True)
+        self.pack_start(self._validation_banner, False, False, 0)
+
         det_sw = Gtk.ScrolledWindow()
         det_sw.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
         det_sw.set_min_content_height(140)
@@ -443,22 +451,24 @@ class SearchBox(Gtk.Box):
             self.detail_grid.remove(child)
         self._field_checks = {}
         self._family_checks = {"father": None, "mother": None, "spouse": None, "children": []}
+        self._row_icons = {}
 
         if cand is None:
             msg = Gtk.Label(
                 label=_("Select a candidate row to merge."), xalign=0
             )
-            self.detail_grid.attach(msg, 0, 0, 4, 1)
+            self.detail_grid.attach(msg, 0, 0, 5, 1)
             self.detail_grid.show_all()
+            self._validation_banner.set_visible(False)
             return
 
         title = Gtk.Label(xalign=0)
         title.set_markup(
             f"<b>{cand.surname}, {cand.given}</b>   [{cand.source}]"
         )
-        self.detail_grid.attach(title, 0, 0, 4, 1)
+        self.detail_grid.attach(title, 0, 0, 5, 1)
 
-        for col, txt in enumerate(("", _("Field"), _("Local"), _("Candidate"))):
+        for col, txt in enumerate(("", "", _("Field"), _("Local"), _("Candidate"))):
             l = Gtk.Label(xalign=0)
             l.set_markup(f"<b>{txt}</b>")
             self.detail_grid.attach(l, col, 1, 1, 1)
@@ -473,23 +483,30 @@ class SearchBox(Gtk.Box):
             ("death_place", _("Death place"), local_death.get("place", ""),     cand.death_place or ""),
         ]
         for r, (key, label, lv, cv) in enumerate(rows, start=2):
+            icon = Gtk.Image()
+            icon.set_size_request(16, 16)
+            # birth_date + birth_place share the "birth" icon slot; same for death.
+            self._row_icons[key.replace("_date", "").replace("_place", "")] = icon
+            self.detail_grid.attach(icon, 0, r, 1, 1)
+
             chk = Gtk.CheckButton()
             has_cand = bool(cv)
             chk.set_sensitive(has_cand)
             # Default: tick when candidate has data and local is empty.
             chk.set_active(has_cand and not lv)
+            chk.connect("toggled", self._on_field_toggled)
             self._field_checks[key] = chk
-            self.detail_grid.attach(chk, 0, r, 1, 1)
+            self.detail_grid.attach(chk, 1, r, 1, 1)
 
-            self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 1, r, 1, 1)
+            self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 2, r, 1, 1)
 
             ll = Gtk.Label(label=lv or "—", xalign=0)
             ll.set_selectable(True)
-            self.detail_grid.attach(ll, 2, r, 1, 1)
+            self.detail_grid.attach(ll, 3, r, 1, 1)
 
             cl = Gtk.Label(label=cv or "—", xalign=0)
             cl.set_selectable(True)
-            self.detail_grid.attach(cl, 3, r, 1, 1)
+            self.detail_grid.attach(cl, 4, r, 1, 1)
 
         # Family section — tick boxes import the candidate's relatives
         # as new Person records linked via Family. Rows also render when
@@ -499,7 +516,7 @@ class SearchBox(Gtk.Box):
         section.set_markup(
             f"<i>{_('Family — tick to import as new people')}</i>"
         )
-        self.detail_grid.attach(section, 0, next_row, 4, 1)
+        self.detail_grid.attach(section, 0, next_row, 5, 1)
         next_row += 1
 
         # Father / Mother
@@ -515,6 +532,7 @@ class SearchBox(Gtk.Box):
                 local_value=local_label,
                 cand_value=self._cand_parent_label(cand, role),
                 importable=importable,
+                field_key=role,
             )
             if chk and importable:
                 self._family_checks[role] = (chk, cand_data)
@@ -533,6 +551,7 @@ class SearchBox(Gtk.Box):
                 local_value=local_spouse_label,
                 cand_value=self._cand_parent_label(cand, "spouse"),
                 importable=importable,
+                field_key="spouse",
             )
             if chk and importable:
                 self._family_checks["spouse"] = (chk, cand_spouse)
@@ -545,22 +564,22 @@ class SearchBox(Gtk.Box):
         local_child_keys = {self._child_key(c) for c in local_children}
         if local_children and not cand_children:
             ll_text = "; ".join(self._format_child(c) for c in local_children)
-            self.detail_grid.attach(Gtk.Label(label=_("Children"), xalign=0), 1, next_row, 1, 1)
+            self.detail_grid.attach(Gtk.Label(label=_("Children"), xalign=0), 2, next_row, 1, 1)
             lbl = Gtk.Label(label=ll_text, xalign=0)
             lbl.set_selectable(True)
             lbl.set_line_wrap(True)
-            self.detail_grid.attach(lbl, 2, next_row, 2, 1)
+            self.detail_grid.attach(lbl, 3, next_row, 2, 1)
             next_row += 1
         else:
             if local_children and cand_children:
                 ll_text = "; ".join(self._format_child(c) for c in local_children)
-                self.detail_grid.attach(Gtk.Label(label=_("Local children"), xalign=0), 1, next_row, 1, 1)
+                self.detail_grid.attach(Gtk.Label(label=_("Local children"), xalign=0), 2, next_row, 1, 1)
                 lbl = Gtk.Label(label=ll_text, xalign=0)
                 lbl.set_selectable(True)
                 lbl.set_line_wrap(True)
-                self.detail_grid.attach(lbl, 2, next_row, 2, 1)
+                self.detail_grid.attach(lbl, 3, next_row, 2, 1)
                 next_row += 1
-            for child in cand_children:
+            for ci, child in enumerate(cand_children):
                 dup = self._child_key(child) in local_child_keys
                 importable = not dup
                 chk = self._attach_family_row(
@@ -568,6 +587,7 @@ class SearchBox(Gtk.Box):
                     local_value=_("(exists)") if dup else "",
                     cand_value=self._format_child(child),
                     importable=importable,
+                    field_key=f"child:{ci}",
                 )
                 if chk and importable:
                     self._family_checks["children"].append((chk, child))
@@ -583,9 +603,102 @@ class SearchBox(Gtk.Box):
             src.set_line_wrap(True)
             src.set_track_visited_links(True)
             src.set_tooltip_text(_("Open in browser"))
-            self.detail_grid.attach(src, 0, next_row, 4, 1)
+            self.detail_grid.attach(src, 0, next_row, 5, 1)
 
         self.detail_grid.show_all()
+        self._revalidate()
+
+    def _on_field_toggled(self, *_args):
+        self._revalidate()
+
+    def _revalidate(self):
+        if not (self._current_candidate and self._current_local):
+            return
+        chk = self._field_checks
+        c = self._current_candidate
+
+        def picked(key, value):
+            box = chk.get(key)
+            return value if (box is not None and box.get_active() and value) else None
+
+        birth_date  = picked("birth_date",  c.birth_date)
+        birth_place = picked("birth_place", c.birth_place)
+        death_date  = picked("death_date",  c.death_date)
+        death_place = picked("death_place", c.death_place)
+
+        family_sel = {}
+        for role in ("father", "mother", "spouse"):
+            entry = self._family_checks.get(role)
+            if entry:
+                cb, data = entry
+                if cb.get_active():
+                    family_sel[role] = data
+        ticked_children = [
+            data for (cb, data) in self._family_checks.get("children", [])
+            if cb.get_active()
+        ]
+        if ticked_children:
+            family_sel["children"] = ticked_children
+
+        selected = {
+            "birth": {"date_text": birth_date, "place": birth_place}
+                if (birth_date or birth_place) else None,
+            "death": {"date_text": death_date, "place": death_place}
+                if (death_date or death_place) else None,
+            "family": family_sel or None,
+        }
+        thresholds = prefs.get_validation_thresholds()
+        block_errors, _warn = prefs.get_validation_behavior()
+        try:
+            findings = validate_merge(
+                self._current_local, selected, self._current_local, thresholds
+            )
+        except Exception as e:
+            _log(f"  validate_merge error: {e}")
+            findings = []
+
+        self._render_validation(findings, block_errors)
+
+    def _render_validation(self, findings, block_errors):
+        for icon in self._row_icons.values():
+            icon.clear()
+            icon.set_tooltip_text("")
+
+        errors = [f for f in findings if f["severity"] == "Error"]
+        warnings = [f for f in findings if f["severity"] == "Warning"]
+
+        if not findings:
+            self._validation_banner.set_visible(False)
+        else:
+            color = "#cc0000" if errors else "#c07000"
+            head = []
+            if errors:
+                head.append(f"{len(errors)} error(s)")
+            if warnings:
+                head.append(f"{len(warnings)} warning(s)")
+            details = "; ".join(f["detail"] for f in findings[:3])
+            more = "" if len(findings) <= 3 else f" (+{len(findings)-3} more)"
+            self._validation_banner.set_markup(
+                f"<span foreground=\"{color}\"><b>{', '.join(head)}:</b> "
+                f"{GLib.markup_escape_text(details)}{more}</span>"
+            )
+            self._validation_banner.set_visible(True)
+
+        for f in findings:
+            field = f.get("field")
+            if not field:
+                continue
+            icon = self._row_icons.get(field)
+            if icon is None:
+                icon = self._row_icons.get(field.split(":")[0])
+            if icon is None:
+                continue
+            stock = "dialog-error" if f["severity"] == "Error" else "dialog-warning"
+            icon.set_from_icon_name(stock, Gtk.IconSize.MENU)
+            icon.set_tooltip_text(f.get("detail", f["rule_name"]))
+
+        any_errors = bool(errors)
+        self.merge_btn.set_sensitive(not (block_errors and any_errors))
 
     @staticmethod
     def _parent_label(parent):
@@ -647,22 +760,28 @@ class SearchBox(Gtk.Box):
             (c.get("surname") or "").strip().lower(),
         )
 
-    def _attach_family_row(self, row, label, local_value, cand_value, importable):
+    def _attach_family_row(self, row, label, local_value, cand_value, importable, field_key=None):
+        icon = Gtk.Image()
+        icon.set_size_request(16, 16)
+        if field_key:
+            self._row_icons[field_key] = icon
+        self.detail_grid.attach(icon, 0, row, 1, 1)
         chk = None
         if cand_value:
             chk = Gtk.CheckButton()
             chk.set_sensitive(importable)
             chk.set_active(importable)
-            self.detail_grid.attach(chk, 0, row, 1, 1)
-        self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 1, row, 1, 1)
+            chk.connect("toggled", self._on_field_toggled)
+            self.detail_grid.attach(chk, 1, row, 1, 1)
+        self.detail_grid.attach(Gtk.Label(label=label, xalign=0), 2, row, 1, 1)
         ll = Gtk.Label(label=local_value or "—", xalign=0)
         ll.set_selectable(True)
         ll.set_line_wrap(True)
-        self.detail_grid.attach(ll, 2, row, 1, 1)
+        self.detail_grid.attach(ll, 3, row, 1, 1)
         cl = Gtk.Label(label=cand_value or "—", xalign=0)
         cl.set_selectable(True)
         cl.set_line_wrap(True)
-        self.detail_grid.attach(cl, 3, row, 1, 1)
+        self.detail_grid.attach(cl, 4, row, 1, 1)
         return chk
 
     @staticmethod
